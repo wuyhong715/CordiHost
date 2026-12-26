@@ -60,10 +60,10 @@ internal data class SharedFile(val name: String, val bytes: Long, val directory:
 /** A document provider can finish early without reporting an I/O error.
  * Check a known length before the workspace publishes the incoming file. */
 internal fun InputStream.checkLength(expected: Long?): InputStream {
-    if (expected == null) return this
-    require(expected >= 0)
+    val expectedBytes = expected ?: return this
+    require(expectedBytes >= 0)
     return object : FilterInputStream(this) {
-        private var remaining = expected
+        private var remaining = expectedBytes
         private fun received(count: Int) {
             if (count >= 0) remaining -= count.toLong()
             check(remaining >= 0 && (count >= 0 || remaining == 0L)) { "源文件大小已变化或未读完，请重试" }
