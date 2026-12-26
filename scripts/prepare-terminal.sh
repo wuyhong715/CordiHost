@@ -20,18 +20,4 @@ for pair in aarch64:arm64-v8a x86_64:x86_64; do
         -o "dist/jniLibs/${pair#*:}/libcordipty.so"
 done
 
-docker run --rm -v "$PWD/dist:/out" debian:trixie-slim /bin/bash -euc '
-    dpkg --add-architecture arm64
-    apt-get -o Acquire::Retries=3 update
-    mkdir /debs && cd /debs
-    for pair in arm64:arm64-v8a amd64:x86_64; do
-        arch=${pair%:*}
-        apt-get download busybox-static:$arch
-        dpkg-deb -x ./*_${arch}.deb /tmp/$arch
-        # BusyBox is shipped as a separate static executable.
-        cp /tmp/$arch/usr/bin/busybox /out/jniLibs/${pair#*:}/libbusybox.so
-        cp /tmp/$arch/usr/share/doc/busybox-static/copyright /out/assets/terminal/busybox.LICENSE
-        dpkg-deb -f ./*_${arch}.deb Version > /out/assets/terminal/busybox.version
-    done
-    cp /usr/share/common-licenses/GPL-2 /out/assets/terminal/GPL-2
-'
+python3 scripts/android-tools.py

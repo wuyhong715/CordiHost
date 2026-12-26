@@ -52,6 +52,7 @@ class HostIntegrationTest {
         compose.waitUntil(20000) { host.state.value.phase in setOf(Phase.ACTIVE, Phase.FAILED) }
         assertEquals(host.state.value.error, Phase.ACTIVE, host.state.value.phase)
         assertEquals(Backend.NATIVE, host.state.value.backend)
+        assertEquals("BusyBox", host.state.value.localShell)
         compose.waitUntil(15000) {
             compose.onAllNodesWithContentDescription("终端视图").fetchSemanticsNodes().isNotEmpty()
         }

@@ -10,7 +10,7 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
     for name in ['index.html', 'xterm.js', 'xterm.css', 'addon-fit.js', 'console.js']:
         assert 'assets/terminal/' + name in names, name
     for abi in ['arm64-v8a', 'x86_64']:
-        for exe in ['libcordipty.so', 'libbusybox.so']:
+        for exe in ['libcordipty.so', 'libbusybox.so', 'libbbcore.so', 'libandroid-selinux.so', 'libpcre2-8.so']:
             assert f'lib/{abi}/{exe}' in names
     for name in ['manifest.json', 'root.img.chz', 'kernel.chz', 'initrd.chz']:
         path = 'assets/guest/' + name

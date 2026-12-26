@@ -8,6 +8,7 @@
 #include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
@@ -56,8 +57,12 @@ static int receive(int master) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2 || getuid() < 10000) return 64;
-    if (prctl(PR_SET_PDEATHSIG, SIGTERM) == -1) return 65;
+    if (getuid() < 10000) return 64;
+    if (argc == 3 && !strcmp(argv[2], "--list")) {
+        execl(argv[1], "busybox", "--list", (char *)NULL);
+        return 65;
+    }
+    if (argc != 2) return 64;
     int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
     char name[PATH_MAX];
     if (master < 0 || grantpt(master) || unlockpt(master) ||
@@ -74,7 +79,10 @@ int main(int argc, char **argv) {
             prctl(PR_SET_PDEATHSIG, SIGHUP) == -1) _exit(70);
         for (int i = 0; i < 3; ++i) if (dup2(slave, i) == -1) _exit(71);
         close(slave);
-        execl(argv[1], "busybox", "ash", "-i", (char *)NULL);
+        if (strcmp(argv[1], "/system/bin/sh") != 0) {
+            execl(argv[1], "busybox", "ash", "-i", (char *)NULL);
+        }
+        execl("/system/bin/sh", "sh", "-i", (char *)NULL);
         _exit(72);
     }
     close(slave);

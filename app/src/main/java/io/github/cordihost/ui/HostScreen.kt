@@ -19,6 +19,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -222,7 +224,7 @@ private fun RuntimeCard(state: HostState, host: HostController, terminal: () -> 
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                if (guest) "AVF  ·  ARM64" else if (backend == null) "自动选择环境" else "BusyBox  ·  PTY",
+                if (guest) "AVF  ·  ARM64" else if (backend == null) "自动选择环境" else "${state.localShell}  ·  PTY",
                 color = Color(0xFFB8CFCC), fontSize = 14.sp
             )
             Spacer(Modifier.height(32.dp))
@@ -366,7 +368,7 @@ private fun Details(
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             Section("Debian 虚拟机") {
-                Text("内存分配", fontWeight = FontWeight.Medium)
+                Text("内存分配", color = TextMain, fontWeight = FontWeight.Medium)
                 Choice(
                     RuntimePolicy.memoryChoices, state.memory, {
                         if (it == 1536) "1.5 G" else "${it / 1024} G"
@@ -375,7 +377,21 @@ private fun Details(
                 )
                 Text("只影响 AVF 虚拟机。运行期间无法更改。", color = Muted, fontSize = 13.sp)
                 HorizontalDivider(color = Line)
-                Text("系统磁盘  ·  4 GiB", fontWeight = FontWeight.Medium)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("HTTPS 联网", color = TextMain, fontWeight = FontWeight.Medium)
+                        if (state.activeGuest && state.https) Text(
+                            if (state.online) "已连接来宾代理" else "等待来宾代理",
+                            color = if (state.online) Mint else Warm, fontSize = 13.sp
+                        )
+                    }
+                    Switch(state.https, host::https,
+                        Modifier.semantics { contentDescription = "允许 Debian 使用 HTTPS 联网" }, enabled = !state.busy)
+                }
+                Text("通过手机网络访问公网域名的 443 端口。适用于 APT 和支持 HTTPS_PROXY 的软件。启动前可更改。",
+                    color = Muted, fontSize = 14.sp, lineHeight = 22.sp)
+                HorizontalDivider(color = Line)
+                Text("系统磁盘  ·  4 GiB", color = TextMain, fontWeight = FontWeight.Medium)
                 Text(
                     "磁盘按需占用空间，存放于 /data/local/tmp，具有同等调试权限的工具也能访问。卸载应用不会自动清理，卸载前请先删除磁盘。",
                     color = Muted, fontSize = 14.sp, lineHeight = 22.sp

@@ -9,8 +9,10 @@ import android.os.SystemClock
 import android.system.Os
 import io.github.cordihost.avf.IVirtualMachineHost
 import io.github.cordihost.avf.ShizukuAccess
+import io.github.cordihost.avf.VmAccess
 import io.github.cordihost.terminal.ConsoleCodec
 import io.github.cordihost.terminal.GuestSession
+import io.github.cordihost.terminal.GuestNetwork
 import io.github.cordihost.terminal.LocalSession
 import io.github.cordihost.terminal.Packet
 import io.github.cordihost.terminal.Session
@@ -29,13 +31,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class HostController(private val context: Context) {
+class HostController(
+    private val context: Context,
+    private val machine: String = Os.uname().machine,
+    accessFactory: (Context, (Access) -> Unit, () -> Unit) -> VmAccess = ::ShizukuAccess
+) {
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private val prefs = context.getSharedPreferences("host", Context.MODE_PRIVATE)
     private val instance = prefs.getString("diskId", null) ?: UUID.randomUUID().toString().replace("-", "")
         .also { prefs.edit().putString("diskId", it).apply() }
     private val current = MutableStateFlow(
         HostState(
+            https = prefs.getBoolean("https", false),
             preference = Preference.entries.firstOrNull { it.name == prefs.getString("mode", "") } ?: Preference.AUTO,
             memory = prefs.getInt("memory", 1536).takeIf { it in RuntimePolicy.memoryChoices } ?: 1536
         )
@@ -55,7 +62,7 @@ class HostController(private val context: Context) {
     @Volatile private var reason: String? = null
     @Volatile private var userStopped = false
     @Volatile private var requestedSize = 80 to 24
-    private val access = ShizukuAccess(context, ::permissionChanged, ::connectionLost)
+    private val access = accessFactory(context, ::permissionChanged, ::connectionLost)
 
     init {
         access.listen()
@@ -113,7 +120,7 @@ class HostController(private val context: Context) {
     // Android's ABI list may include translated binaries. Only the host kernel
     // architecture can determine whether crosvm can boot an ARM64 Image.
     private fun initialProbe(): Probe? =
-        RuntimePolicy.deviceLimit(Build.VERSION.SDK_INT, Os.uname().machine)?.let { Probe(it) }
+        RuntimePolicy.deviceLimit(Build.VERSION.SDK_INT, machine)?.let { Probe(it) }
 
     private fun probe() {
         if (probeJob?.isActive == true) return
@@ -163,6 +170,12 @@ class HostController(private val context: Context) {
         current.update { it.copy(memory = value) }
     }
 
+    fun https(enabled: Boolean) {
+        if (current.value.busy) return
+        prefs.edit().putBoolean("https", enabled).apply()
+        current.update { it.copy(https = enabled) }
+    }
+
     fun deleteDisk() {
         val state = current.value
         if (state.busy || state.deleting || state.disk != true) return
@@ -190,7 +203,7 @@ class HostController(private val context: Context) {
         image.value = null
         awaitingFrame.set(false)
         current.update {
-            it.copy(phase = Phase.PREPARING, backend = target, runId = it.runId + 1, progress = "准备环境",
+            it.copy(phase = Phase.PREPARING, online = false, backend = target, runId = it.runId + 1, progress = "准备环境",
                 error = null, fallback = null, diagnostic = "", desktopError = null, ableToForceStop = false)
         }
         scope.launch {
@@ -217,7 +230,7 @@ class HostController(private val context: Context) {
                 val message = if (userStopped) null else reason ?: problem
                 current.update {
                     it.copy(phase = if (message == null) Phase.IDLE else Phase.FAILED, progress = "",
-                        error = message, started = 0, ableToForceStop = false)
+                        error = message, started = 0, online = false, ableToForceStop = false)
                 }
                 image.value = null
                 if (current.value.access == Access.GRANTED && foreground) probe()
@@ -226,6 +239,7 @@ class HostController(private val context: Context) {
     }
 
     private suspend fun runOne(backend: Backend): String? {
+        var network: GuestNetwork? = null
         var opened = false
         var shutdown = false
         var failure: String? = null
@@ -256,14 +270,21 @@ class HostController(private val context: Context) {
                         if (opened) return@run
                         if (target.guest) check(packet.type == "HELLO" && packet.text() == "debian-13 arm64 v1")
                         opened = true
+                        if (target.guest && current.value.https) {
+                            network = GuestNetwork(target::send)
+                            target.send(ConsoleCodec.guest("NETWORK", "1".toByteArray()))
+                        }
                         target.send(ConsoleCodec.size(target.guest, requestedSize.first, requestedSize.second))
                         current.update {
                             if (it.phase == Phase.STOPPING) it else it.copy(
                                 phase = Phase.ACTIVE, started = SystemClock.elapsedRealtime(), progress = "",
-                                disk = if (target.guest) true else it.disk
+                                disk = if (target.guest) true else it.disk,
+                                localShell = if (target.guest) it.localShell else packet.text()
                             )
                         }
                     }
+                    "NETREADY" -> if (network != null) current.update { it.copy(online = true) }
+                    "NETOPEN", "NETTX", "NETACK", "NETDONE" -> network?.receive(packet)
                     "PREP" -> if (!opened) current.update { it.copy(progress = "校验镜像 · ${packet.text().take(40)}%") }
                     "BOOT" -> if (!opened) current.update {
                         if (it.phase == Phase.STOPPING) it else it.copy(
@@ -291,6 +312,7 @@ class HostController(private val context: Context) {
             reason ?: e.describe()
         } finally {
             timeout?.cancel()
+            network?.close()
             session = null
         }
     }

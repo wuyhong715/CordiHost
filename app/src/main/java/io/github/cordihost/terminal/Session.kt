@@ -89,6 +89,7 @@ class GuestSession(service: IVirtualMachineHost, instance: String, memoryMiB: In
 
 class LocalSession(context: Context) : Session(false) {
     private val process: Process
+    private val shellName: String
     override val output: OutputStream get() = process.outputStream
 
     init {
@@ -98,24 +99,41 @@ class LocalSession(context: Context) : Session(false) {
         val native = File(context.applicationInfo.nativeLibraryDir)
         val pty = File(native, "libcordipty.so")
         val toolbox = File(native, "libbusybox.so")
-        check(pty.canExecute() && toolbox.canExecute()) { "当前安装包缺少对应架构的原生工具" }
+        check(pty.canExecute()) { "当前安装包缺少对应架构的 PTY" }
+        val available = runCatching {
+            val probe = ProcessBuilder(pty.path, toolbox.path, "--list").apply {
+                environment()["LD_LIBRARY_PATH"] = native.path
+            }.start()
+            try {
+                if (!probe.waitFor(5, java.util.concurrent.TimeUnit.SECONDS) || probe.exitValue() != 0) emptySet()
+                else probe.inputStream.bufferedReader().use { it.readLines().toSet() }
+            } finally {
+                if (probe.isAlive) probe.destroyForcibly()
+            }
+        }.getOrDefault(emptySet())
+        val busybox = "ash" in available
+        shellName = if (busybox) "BusyBox" else "Android Shell"
+        val executable = if (busybox) toolbox.path else "/system/bin/sh"
         for (name in APPLETS.split(' ')) {
+            if (!busybox || name != "busybox" && name !in available) continue
             val link = File(bin, name)
             if (runCatching { Os.readlink(link.path) }.getOrNull() == toolbox.path) continue
             if (java.nio.file.Files.isSymbolicLink(link.toPath())) java.nio.file.Files.delete(link.toPath())
             if (!link.exists()) Os.symlink(toolbox.path, link.path)
         }
-        val builder = ProcessBuilder(pty.path, toolbox.path).directory(home).redirectErrorStream(true)
+        val builder = ProcessBuilder(pty.path, executable).directory(home).redirectErrorStream(true)
         builder.environment().apply {
             clear()
             put("HOME", home.path)
             put("PREFIX", prefix.path)
             put("USER", "cordi")
-            put("PATH", "${home.path}/bin:${bin.path}:/system/bin")
+            val paths = if (busybox) "${bin.path}:/system/bin" else "/system/bin"
+            put("PATH", "${home.path}/bin:$paths")
+            if (busybox) put("LD_LIBRARY_PATH", native.path)
             put("TERM", "xterm-256color")
             put("TMPDIR", context.cacheDir.path)
             put("LANG", "C.UTF-8")
-            put("SHELL", File(bin, "ash").path)
+            put("SHELL", if (busybox) File(bin, "ash").path else "/system/bin/sh")
             put("PS1", "cordi · \\w $ ")
             put("ANDROID_ROOT", "/system")
             put("ANDROID_DATA", "/data")
@@ -131,14 +149,14 @@ class LocalSession(context: Context) : Session(false) {
                 val n = stream.read(buf)
                 if (n < 0) break
                 if (!opened) {
-                    consume(Packet("LOCAL", byteArrayOf()))
+                    consume(Packet("LOCAL", shellName.toByteArray()))
                     opened = true
                 }
                 consume(Packet("OUT", buf.copyOf(n)))
             }
         }
         val code = process.waitFor()
-        if (!opened || code >= 64 && code <= 73) error("原生终端未能启动 · $code")
+        if (!opened) error("原生终端未能启动 · $code")
     }
 
     override fun disconnect() {

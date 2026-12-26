@@ -1,5 +1,45 @@
 # CordiHost
 
-独立的 Android 图形 Linux 宿主。优先通过 Shizuku 授权的 Android Shell 调用设备上的 AVF，管理自己的 Debian ARM64 虚拟机。宿主和未来的 Agent 分开开发。
+[![Android 和 Debian 验证](https://github.com/wuyhong715/CordiHost/actions/workflows/host.yml/badge.svg)](https://github.com/wuyhong715/CordiHost/actions/workflows/host.yml)
 
-当前正在开发。GitHub Actions 会构建 Linux 镜像并在 QEMU 中检验终端、图形界面及输入。QEMU 结果只代表来宾系统，具体手机能否创建自定义虚拟机取决于 Android 版本、厂商权限和系统虚拟化组件。
+CordiHost 是独立开发的 Android 图形 Linux 宿主。手机端负责权限、虚拟机、终端和显示。未来的 Agent 可以作为普通 Linux 程序安装，宿主没有绑定某一家模型服务，也不包含聊天客户端。
+
+## 第一次使用
+
+1. 从 [GitHub Actions](https://github.com/wuyhong715/CordiHost/actions/workflows/host.yml) 中选择一次成功运行，在 Artifacts 下载 `CordiHost-debug`。解压后安装 `CordiHost.apk`。目前提供调试签名测试包。
+2. 如需独立 Linux 内核，先安装并启动 [Shizuku](https://shizuku.rikka.app/zh-hans/guide/setup/)。CordiHost 首次在前台连接到运行中的 Shizuku 时会自动申请一次授权。确认弹窗后会检测系统权限和 AVF。拒绝后可手动重试，禁止再次询问时可在 Shizuku 的应用管理里恢复。
+3. 在工作区选择运行方式。默认的「自动」优先尝试 AVF。若环境不满足条件，或来宾握手前启动失败，会显示原因并提供本机终端。选择「仅 AVF」会保留失败信息并停止。运行中断不会把未发送的命令转给本机。
+4. 进入 Debian 后可点右上角的显示器图标启动图形桌面。轻触为左键，长按为右键，双指缩放和平移。桌面输入栏支持英文，终端支持 UTF-8。返回终端后图形应用保持运行。
+5. 使用停止按钮结束会话。虚拟机会先请求来宾关机，超过 10 秒才显示强制停止的选项。强制停止可能损坏磁盘。
+
+| 项目 | 自托管 AVF | 本机兼容终端 |
+| --- | --- | --- |
+| 条件 | Android 15+、ARM64 内核、允许自定义非保护虚拟机、Shizuku v13+ | Android 9+、ARM64 或 x86_64、较新的 Android System WebView |
+| 系统 | Debian 13、独立 Linux 内核、可写 ext4 | 共享 Android 内核，应用 UID 下运行 Android 版 BusyBox 与原生 PTY |
+| 终端 | Bash、Git、Python 3、APT | ash、vi、awk、sed、tar 等常用工具，工具加载失败后改用系统 Shell，也可打开已安装的 Termux 和 Termux:X11 |
+| 桌面 | 按需启动 Xvfb、IceWM、XTerm，1024 × 640，软件渲染 | 内置终端不提供图形服务器 |
+| 存储 | 4 GiB 稀疏磁盘，首次启动建议至少留出 2 GiB 可用空间 | 应用私有 HOME，卸载即删除 |
+| 权限 | 通过经用户授权的 Shizuku UserService 调用系统 vm | 无需 Shizuku、Root 或 ADB |
+
+## 运行边界
+
+- 系统 Shell 必须能使用 `MANAGE_VIRTUAL_MACHINE` 和 `USE_CUSTOM_VIRTUAL_MACHINE`。仅有 AVF 特性、系统 Linux 终端或 `/dev/kvm` 都不足以判定能启动。仅支持受保护虚拟机的设备无法使用这个自定义内核。请在「环境设置 → 设备诊断」看实际检测结果。
+- 首版选用现成 Shizuku，宿主不保存 ADB 配对密钥。无线调试模式在设备重启后一般需要重新启动 Shizuku。若已启动的 Shizuku 使用 Root 身份，宿主还会要求单独确认。普通应用进程和本机 PTY 保持应用 UID。
+- AIDL 只接受固定的探测、启动、停止、磁盘查询与删除操作。配置文件和可执行路径由服务生成。只读取 APK 内的已校验镜像。终端输入发往来宾串口或本机 PTY，不能用来操作 Shizuku Shell。来宾用户为 `cordi`，允许在虚拟机内使用 `sudo`。
+- Debian 是非保护虚拟机。磁盘位于 `/data/local/tmp/cordihost-<应用UID>-<随机实例ID>/`，目录权限为 0700。有同等调试权限的工具仍可访问，系统清理临时目录也可能删除它。重要资料应另行备份。卸载应用不会自动删除此目录，卸载或更换签名前请先在设置中清理。不同 CI 调试签名可能无法覆盖安装。
+- 在「环境设置」中可选择允许 Debian 通过手机网络访问公网域名的 TCP 443 端口。默认关闭，只在会话内生效。来宾有环回地址上的 HTTP CONNECT 代理，手机端按解析结果限制目的地址。APT 已配置代理，其他软件需要支持 `HTTPS_PROXY`。不提供通用网卡、局域网访问、入站端口、UDP 或完整 DNS。手机端不终止 TLS。
+- 本机兼容环境直接运行 APK 随附的原生工具，不依赖 PRoot。它没有 Debian 的 glibc 和 apt，也不兼容整个 Termux 软件仓库。只运行可信命令，程序可以读写本应用自己的数据。
+- 会话使用前台服务，在应用被强制停止、系统回收或 Shizuku 意外退出时仍可能中断。图形模式以按需 JPEG 帧传输，适合图形工具和轻量桌面，不支持 GPU 直通。
+
+## 开发与验证
+
+工作流位于 [host.yml](.github/workflows/host.yml)。完整构建、APK 打包和设备验收都通过 GitHub Actions 完成。本地只做定向编译和测试，Gradle 选项为 `--no-parallel --max-workers=1`，禁止同时执行多个本地编译任务。
+
+- [guest](guest) 在 ARM64 临时容器中通过 Debian 签名仓库构建系统。QEMU 使用与 Android 相同的内核、initramfs、启动参数和 virtio-console，检查架构、PTY、尺寸变更、桌面键鼠和关机。已验收的镜像按来宾源码哈希缓存。
+- [app](app/src/main) 用 Kotlin、Compose、AIDL 和离线 xterm.js 构建。APK 中的 `.chz` 是 gzip 数据，专用扩展名避免 Android 构建工具自动展开。CI 检查归档中的真实文件和哈希。首启动流式解压并校验 SHA-256，跳过零块分配，完成后才替换目标文件。
+- [native/pty.c](native/pty.c) 通过 NDK 编译为独立进程。兼容终端与 AVF 使用独立输入通道。旧会话的输入、命令行和图形内容不写入诊断日志。
+- [设备验收](app/src/androidTest) 在一次性 Android 模拟器中验证本机终端。联合测试仅在测试包中将 VM 控制端替换为 QEMU，覆盖 Android 与真实 ARM64 Debian 之间的控制台协议。**这项测试不能证明某台手机的 AVF、SELinux 或厂商策略允许创建虚拟机。**
+
+## 参考资料
+
+[Android AVF](https://source.android.com/docs/core/virtualization) · [AOSP vm](https://android.googlesource.com/platform/packages/modules/Virtualization/+/refs/heads/android16-qpr2-release/android/vm/src/run.rs) · [Shizuku API](https://github.com/RikkaApps/Shizuku-API) · [第三方组件说明](THIRD_PARTY.md)

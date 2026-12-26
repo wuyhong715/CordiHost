@@ -1,7 +1,9 @@
 #!/usr/bin/python3
-"""One local hvc0 session. No host command channel, TCP listener or guest agent."""
+"""One local hvc0 session. No Android commands or guest agent."""
 import base64
 import fcntl
+import importlib.util
+import threading
 import io
 import os
 import pty
@@ -17,6 +19,12 @@ import tty
 PREFIX = b'CH1 '
 WIDTH, HEIGHT = 1024, 640
 MAX_LINE = 16384
+WRITE_LOCK = threading.Lock()
+
+# Python -I intentionally ignores user-controlled module paths.
+spec = importlib.util.spec_from_file_location('cordi_network', '/usr/local/lib/cordi_network.py')
+network = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(network)
 
 
 def write_all(fd, data):
@@ -26,7 +34,8 @@ def write_all(fd, data):
 
 
 def reply(fd, kind, payload=b''):
-    write_all(fd, PREFIX + kind + b' ' + base64.b64encode(payload) + b'\n')
+    with WRITE_LOCK:
+        write_all(fd, PREFIX + kind + b' ' + base64.b64encode(payload) + b'\n')
 
 
 def configure_session():
@@ -36,6 +45,8 @@ def configure_session():
     os.setuid(user.pw_uid)
     os.environ.clear()
     os.environ.update(
+        HTTPS_PROXY='http://127.0.0.1:3128', https_proxy='http://127.0.0.1:3128',
+        NO_PROXY='127.0.0.1,localhost,::1', no_proxy='127.0.0.1,localhost,::1',
         HOME=user.pw_dir, SHELL=user.pw_shell, USER=user.pw_name, LOGNAME=user.pw_name,
         PATH='/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin',
         LANG='C.UTF-8', TERM='xterm-256color', DISPLAY=':0', XDG_RUNTIME_DIR='/run/user/1000',
@@ -75,7 +86,7 @@ class Desktop:
         self.root = self.display.screen().root
         self.spawn('icewm')
         self.spawn('xsetroot', '-solid', '#162e38')
-        self.spawn('xterm', '-geometry', '86x25+68+58', '-fa', 'DejaVu Sans Mono', '-fs', '13',
+        self.spawn('xterm', '-geometry', '76x23+78+58', '-fa', 'DejaVu Sans Mono', '-fs', '13',
                    '-fg', '#e7faf4', '-bg', '#10202a', '-title', 'CordiHost  /  Debian')
         self.last = None
 
@@ -138,6 +149,7 @@ def session(serial):
     if child == 0:
         os.execv('/bin/bash', ['/bin/bash', '-i'])
     desktop = Desktop()
+    proxy = network.Network(lambda kind, body: reply(serial, kind, body))
     buf = bytearray()
     reply(serial, b'HELLO', b'debian-13 arm64 v1')
     try:
@@ -175,6 +187,11 @@ def session(serial):
                         reply(serial, b'JPEG', desktop.frame(payload == b'force'))
                     elif kind == b'X':
                         desktop.input(payload)
+                    elif kind == b'NETWORK' and payload == b'1':
+                        proxy.start()
+                        reply(serial, b'NETREADY')
+                    elif kind in (b'NETACK', b'NETOK', b'NETRX', b'NETDONE'):
+                        proxy.handle(kind, payload)
                     elif kind == b'STOP':
                         return
                 except Exception as error:
@@ -182,6 +199,7 @@ def session(serial):
             if len(buf) > MAX_LINE:
                 buf.clear()
     finally:
+        proxy.close()
         desktop.close()
         os.close(master)
         try:

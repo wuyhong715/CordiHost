@@ -26,6 +26,9 @@ mmdebstrap --mode=root --variant=minbase --aptopt='Acquire::Retries "3"' \
 # Keep only the actual kernel in the bundle. The Debian initramfs locates
 # the root disk by label even if AVF adds a block device before our disk.
 kver=$(basename "$root"/lib/modules/*)
+mkdir -p "$root/usr/local/lib"
+cp /src/files/network.py "$root/usr/local/lib/cordi_network.py"
+echo 'Acquire::https::Proxy "http://127.0.0.1:3128";' > "$root/etc/apt/apt.conf.d/90cordihost"
 cp /src/files/cordi-init "$root/usr/local/sbin/"
 cp /src/files/bridge.py "$root/usr/local/sbin/cordi-bridge"
 chmod 755 "$root"/usr/local/sbin/cordi-*

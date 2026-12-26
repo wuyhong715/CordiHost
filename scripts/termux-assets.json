@@ -1,0 +1,8 @@
+{
+    "pool/main/b/busybox/busybox_1.38.0-1_aarch64.deb": "1bb7f1d4c00cadd0e1117b6dd7110311b8bf749ef00b486e96cfdc11c98f8fd9",
+    "pool/main/liba/libandroid-selinux/libandroid-selinux_14.0.0.11-2_aarch64.deb": "bd12262a7adbad8b827a9ac9d43576e9eb5ecf419abb5ba4cc4ba48a20b6b7b7",
+    "pool/main/p/pcre2/pcre2_10.50_aarch64.deb": "969ac071b689f7b18aff3443270be8ad87d10c55378de7d0acae86399fb292ee",
+    "pool/main/b/busybox/busybox_1.38.0-1_x86_64.deb": "519b57623dd076b4d6cf6d389ed976dd222410e3a0b9b9b58c14d8535b6eef48",
+    "pool/main/liba/libandroid-selinux/libandroid-selinux_14.0.0.11-2_x86_64.deb": "fe78cd9ad9a00055bb59e86abd1b5ad40187b3337e7e5c020dcebf7423c3dd04",
+    "pool/main/p/pcre2/pcre2_10.50_x86_64.deb": "8e56597a60a92cd0074d3b55f548bc82032f915bf6b0f96d608a9a90844f0396"
+}

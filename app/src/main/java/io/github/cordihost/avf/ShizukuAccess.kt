@@ -12,12 +12,21 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
 import rikka.shizuku.Shizuku
 
+/** A broker supplies the VM control binder after interactive user approval. */
+interface VmAccess : AutoCloseable {
+    fun listen()
+    fun foreground(value: Boolean)
+    fun refresh()
+    fun request()
+    suspend fun service(): IVirtualMachineHost
+}
+
 /** All listener callbacks and changes to the connection run on the main thread. */
 class ShizukuAccess(
     private val context: Context,
     private val onChange: (Access) -> Unit,
     private val onLoss: () -> Unit
-) : AutoCloseable {
+) : VmAccess {
     private val prefs = context.getSharedPreferences("permission", Context.MODE_PRIVATE)
     private var foreground = false
     private var requestedAt: Long? = null
@@ -40,13 +49,13 @@ class ShizukuAccess(
         }
     }
 
-    fun listen() {
+    override fun listen() {
         Shizuku.addBinderDeadListener(dead)
         Shizuku.addRequestPermissionResultListener(result)
         Shizuku.addBinderReceivedListenerSticky(received)
     }
 
-    fun foreground(value: Boolean) {
+    override fun foreground(value: Boolean) {
         foreground = value
         if (value) refresh()
     }
@@ -71,7 +80,7 @@ class ShizukuAccess(
         } else Access.NEEDS_CONSENT
     }
 
-    fun refresh() {
+    override fun refresh() {
         val access = runCatching { state() }.getOrDefault(Access.FAILED)
         if (RuntimePolicy.shouldRequest(access, foreground, prefs.getBoolean("asked", false))) {
             request()
@@ -80,7 +89,7 @@ class ShizukuAccess(
         }
     }
 
-    fun request() {
+    override fun request() {
         if (!foreground) return
         runCatching {
             when (val access = state()) {
@@ -102,7 +111,7 @@ class ShizukuAccess(
         }
     }
 
-    suspend fun service(): IVirtualMachineHost {
+    override suspend fun service(): IVirtualMachineHost {
         check(state() == Access.GRANTED) { "请先授权 Shizuku" }
         pending?.let { return withTimeout(12000) { it.await() } }
         val promise = CompletableDeferred<IVirtualMachineHost>()
