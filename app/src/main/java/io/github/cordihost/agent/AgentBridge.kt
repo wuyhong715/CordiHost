@@ -3,10 +3,10 @@ package io.github.cordihost.agent
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import io.github.cordihost.host.HostState
 import io.github.cordihost.host.PreviewPort
 import io.github.cordihost.terminal.WorkspaceFiles
@@ -68,11 +68,18 @@ internal class AgentBridge(
                 .put("androidApi", Build.VERSION.SDK_INT)
                 .put("phoneMemoryMiB", live.deviceMemoryMiB)
                 .put("freeBytes", context.filesDir.usableSpace)
-                .put("network", if (live.activeGuest) live.networkMode.name else "ANDROID")
+                .put("network", when {
+                    !live.activeGuest -> "ANDROID"
+                    live.publicNetwork -> "INTERNET"
+                    live.online -> "HTTPS"
+                    else -> "OFFLINE"
+                })
                 .put("preview", live.previewAvailable)
                 .put("share", "~/Share")
                 .apply {
                     if (live.activeGuest) {
+                        put("requestedNetwork", live.networkMode.name)
+                        put("matchHostCpu", live.matchHost)
                         put("guestMemoryMiB", live.memory)
                         put("diskGiB", live.diskCapacity)
                     }
@@ -159,7 +166,7 @@ internal class AgentBridge(
             "url" -> {
                 val url = checkedWebLink(args.getValue("url"))
                 confirm("打开外部链接？", url)
-                launchChooser(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+                launchChooser(Intent(Intent.ACTION_VIEW, url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
                 return result.put("chooserOpened", true)
             }
             "preview" -> {
@@ -168,7 +175,7 @@ internal class AgentBridge(
                 check(state().previewAvailable) { "当前会话不支持来宾预览" }
                 confirm("预览 Debian 服务？", "将来宾 127.0.0.1 端口 $port 映射到手机本机，并在浏览器中打开。手机上的其他应用也可访问该端口，可在端口设置中关闭。")
                 val rule = preview(port)
-                launchChooser(Intent(Intent.ACTION_VIEW, Uri.parse(rule.url)).addCategory(Intent.CATEGORY_BROWSABLE))
+                launchChooser(Intent(Intent.ACTION_VIEW, rule.url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
                 return result.put("url", rule.url)
             }
         }

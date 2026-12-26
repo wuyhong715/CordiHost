@@ -88,6 +88,7 @@ internal class GuestNetwork(
 
     private fun open(stream: Stream, target: NetworkAddress?, domain: String?) {
         if (streams.putIfAbsent(stream.id, stream) != null || closed.get()) {
+            streams.remove(stream.id, stream)
             stream.close()
             return
         }
@@ -192,14 +193,18 @@ internal class GuestNetwork(
 
     /** Caller owns the UI decision. A loopback port is reachable by other
      * applications on this phone. It is never bound to Wi-Fi or mobile data. */
-    suspend fun preview(rule: PreviewPort) = withContext(Dispatchers.IO) {
+    suspend fun preview(rule: PreviewPort) {
         check(!closed.get() && modern) { "来宾不支持预览" }
         val server = ServerSocket()
         try {
-            server.reuseAddress = true
-            server.bind(InetSocketAddress(loopback, rule.phone), 32)
+            // A cancelled call must not leave a bound port without a UI entry.
+            withContext(Dispatchers.IO) {
+                server.reuseAddress = true
+                server.bind(InetSocketAddress(loopback, rule.phone), 32)
+            }
             check(listeners.putIfAbsent(rule.phone, server) == null && !closed.get()) { "端口已占用" }
         } catch (failure: Exception) {
+            listeners.remove(rule.phone, server)
             server.close()
             throw failure
         }
@@ -222,7 +227,6 @@ internal class GuestNetwork(
                 runCatching { server.close() }
             }
         }
-        Unit
     }
 
     fun stopPreview(port: Int) {

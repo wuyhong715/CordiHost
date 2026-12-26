@@ -2,6 +2,9 @@ package io.github.cordihost
 
 import io.github.cordihost.terminal.WorkspaceFiles
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -30,4 +33,34 @@ internal fun roundTrip(files: WorkspaceFiles) = runBlocking(Dispatchers.IO) {
     files.get(nested, copy, folder) {}
     assertEquals("nested", copy.toString("UTF-8"))
     assertEquals(file, files.find(name))
+    // Exercise both live transports above the old 32 MiB ceiling, keeping
+    // only one data block and the digests in the test process.
+    val size = 33L * 1024 * 1024 + 11
+    val sourceHash = MessageDigest.getInstance("SHA-256")
+    val targetHash = MessageDigest.getInstance("SHA-256")
+    val source = object : InputStream() {
+        private var position = 0L
+        override fun read(): Int = error("Expected bulk reads")
+        override fun read(buffer: ByteArray, off: Int, len: Int): Int {
+            if (position == size) return -1
+            val n = minOf(size - position, len.toLong()).toInt()
+            buffer.fill((position shr 16).toByte(), off, off + n)
+            sourceHash.update(buffer, off, n)
+            position += n
+            return n
+        }
+    }
+    val target = object : OutputStream() {
+        override fun write(b: Int) = error("Expected bulk writes")
+        override fun write(buffer: ByteArray, off: Int, len: Int) = targetHash.update(buffer, off, len)
+    }
+    val large = "$folder/large.bin"
+    files.put(large, source) { received = it }
+    assertEquals(size, received)
+    val saved = files.find(large)
+    assertEquals(size, saved.bytes)
+    var sent = 0L
+    files.get(saved, target, folder) { sent = it }
+    assertEquals(size, sent)
+    assertArrayEquals(sourceHash.digest(), targetHash.digest())
 }

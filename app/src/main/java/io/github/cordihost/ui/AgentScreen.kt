@@ -66,7 +66,7 @@ internal fun AgentContent(
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconAction(Glyph.Back, "返回", back)
-            Text("Agent 与目录", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+            Text("Agent 与目录", color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
         }
         Column(
             Modifier.widthIn(max = 620.dp).fillMaxWidth().verticalScroll(rememberScrollState())
