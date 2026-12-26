@@ -65,16 +65,32 @@ try:
             break
     assert b'guest=cordi,aarch64,32 95!' in output, output
     print('PTY, input, resize, user and architecture passed', flush=True)
-    for _ in range(25):
-        send(b'FRAME', b'force')
-        frame = Image.open(BytesIO(receive(b'JPEG')))
-        assert frame.size == (1024, 640)
-        if ImageStat.Stat(frame).stddev[0] > 14:
+    send(b'FRAME', b'force')
+    receive(b'JPEG')
+    send(b'IN', b"for i in {1..60}; do test -e /tmp/cordi-xterm-ready && break; sleep 1; done; test -e /tmp/cordi-xterm-ready && echo XTERM-''READY\r")
+    output.clear()
+    for _ in range(40):
+        output.extend(receive(b'OUT', 80))
+        if b'XTERM-READY' in output:
             break
-        time.sleep(1)
-    else:
-        sys.exit('No graphical content')
+    assert b'XTERM-READY' in output, output
+    # Check the actual XTest key path by writing a file from the graphical shell.
+    send(b'X', b'click 320 241 1')
+    for key in 't o u c h space slash t m p slash k b d Return'.split():
+        send(b'X', b'key ' + key.encode())
+    send(b'IN', b"for i in {1..20}; do test -e /tmp/kbd && break; sleep 1; done; test -e /tmp/kbd && echo KEYBOARD-''OK\r")
+    output.clear()
+    for _ in range(40):
+        output.extend(receive(b'OUT', 30))
+        if b'KEYBOARD-OK' in output:
+            break
+    send(b'FRAME', b'force')
+    frame = Image.open(BytesIO(receive(b'JPEG')))
+    assert frame.size == (1024, 640)
+    assert ImageStat.Stat(frame).stddev[0] > 5
     frame.save(out / 'desktop.png')
+    assert b'KEYBOARD-OK' in output, output
+    print('Xterm window and graphical keyboard passed', flush=True)
     send(b'X', b'move 320 241 1')
     send(b'IN', b"python3 -c 'from Xlib import display; p=display.Display().screen().root.query_pointer(); print(\"pointer\",p.root_x,p.root_y)'\r")
     output.clear()

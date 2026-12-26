@@ -1,0 +1,1 @@
+prog "Terminal" xterm xterm -fa "DejaVu Sans Mono" -fs 13 -fg "#e7faf4" -bg "#10202a"

@@ -1,0 +1,14 @@
+WorkspaceNames="1","2"
+TaskBarShowCPUStatus=0
+TaskBarShowNetStatus=0
+TaskBarShowMailboxStatus=0
+TaskBarShowWindowListMenu=0
+TaskBarShowWorkspaces=0
+TaskBarShowShowDesktopButton=0
+ShowLogoutMenu=0
+ShowProgramsMenu=0
+ShowSettingsMenu=0
+ShowRun=0
+EnableKeyWin=1
+UseTimeFormat=1
+TimeFormat="%H:%M"

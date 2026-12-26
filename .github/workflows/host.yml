@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Build Linux with Debian archive signature verification
@@ -34,15 +34,17 @@ jobs:
           /usr/bin/python3 -u guest/smoke.py dist
       - name: Compress tested assets
         run: python3 guest/bundle.py dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: debian-arm64
           path: dist/guest/
           if-no-files-found: error
           compression-level: 0
           retention-days: 5
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
+        if: always()
         with:
+          # Keep visual evidence when a later input assertion fails.
           name: linux-desktop
           path: dist/desktop.png
           if-no-files-found: error

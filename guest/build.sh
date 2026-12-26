@@ -30,6 +30,7 @@ cp /src/files/cordi-init "$root/usr/local/sbin/"
 cp /src/files/bridge.py "$root/usr/local/sbin/cordi-bridge"
 chmod 755 "$root"/usr/local/sbin/cordi-*
 cp /src/files/bashrc "$root/etc/skel/.bashrc"
+cp -r /src/files/icewm "$root/etc/skel/.icewm"
 chroot "$root" useradd -m -s /bin/bash cordi
 echo 'cordi ALL=(ALL) NOPASSWD: ALL' > "$root/etc/sudoers.d/cordi"
 chmod 440 "$root/etc/sudoers.d/cordi"

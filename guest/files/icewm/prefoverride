@@ -1,0 +1,25 @@
+Look=flat
+TitleBarHeight=31
+TitleButtonsRight="xmi"
+TitleButtonsLeft=""
+BorderSizeX=2
+BorderSizeY=2
+ColorActiveTitleBar="#234351"
+ColorNormalTitleBar="#26383F"
+ColorActiveTitleBarText="#E2F5F0"
+ColorNormalTitleBarText="#95A8AA"
+ColorActiveBorder="#234351"
+ColorNormalBorder="#26383F"
+ColorNormalButton="#234351"
+ColorDefaultTaskBar="#102129"
+ColorNormalTaskBarApp="#102129"
+ColorNormalTaskBarAppText="#A5C4C1"
+ColorActiveTaskBarApp="#234351"
+ColorActiveTaskBarAppText="#D3F9E8"
+ColorNormalMenu="#192E37"
+ColorActiveMenuItem="#366B6E"
+ColorNormalMenuItemText="#E4F6F3"
+ColorActiveMenuItemText="#FFFFFF"
+ColorClock="#102129"
+ColorClockText="#8EE0C4"
+TitleFontNameXft="DejaVu Sans:size=10:bold"

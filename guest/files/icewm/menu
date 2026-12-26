@@ -1,0 +1,4 @@
+prog "Terminal" xterm xterm -fa "DejaVu Sans Mono" -fs 13 -fg "#e7faf4" -bg "#10202a"
+prog "Text editor" xedit xedit
+prog "Clock" xclock xclock
+prog "Calculator" xcalc xcalc
