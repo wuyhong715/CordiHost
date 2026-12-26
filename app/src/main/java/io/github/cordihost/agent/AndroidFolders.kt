@@ -9,6 +9,7 @@ import android.webkit.MimeTypeMap
 import androidx.core.content.edit
 import io.github.cordihost.terminal.SharedFile
 import io.github.cordihost.terminal.WorkspaceFiles
+import io.github.cordihost.terminal.checkLength
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -110,7 +111,10 @@ internal fun mediaType(name: String): String =
     MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
         ?: "application/octet-stream"
 
-internal data class PhoneFile(val uri: Uri, val name: String, val directory: Boolean, val bytes: Long?)
+internal data class PhoneFile(
+    val uri: Uri, val name: String, val directory: Boolean, val bytes: Long?,
+    val newDirectory: Boolean = false
+)
 
 /** Resolve names from child cursors. Document IDs are opaque and only come from
  * the picked provider. Never concatenate a user path onto a content URI. */
@@ -177,15 +181,28 @@ internal class DocumentTree(
     private suspend fun create(parent: PhoneFile, name: String, directory: Boolean): PhoneFile {
         check(grant.writable) { "目录为只读" }
         SharedFile.checkName(name)
-        check(child(parent, name) == null) { "目标已存在，请指定新名称" }
+        // Nested destinations of a recursive push are always newly created.
+        // Re-querying every sibling for each child makes a wide tree quadratic.
+        if (!parent.newDirectory) check(child(parent, name) == null) { "目标已存在，请指定新名称" }
+        currentCoroutineContext().ensureActive()
         validate()
         val mime = if (directory) Document.MIME_TYPE_DIR else mediaType(name)
         val uri = checkNotNull(DocumentsContract.createDocument(resolver, parent.uri, mime, name)) { "无法创建文件" }
-        check(uri.authority == grant.uri.authority && DocumentsContract.isTreeUri(uri) &&
+        check(uri != parent.uri && uri.scheme == "content" &&
+            uri.authority == grant.uri.authority && DocumentsContract.isTreeUri(uri) &&
             DocumentsContract.getTreeDocumentId(grant.uri) == DocumentsContract.getTreeDocumentId(uri)) {
             "文件提供方返回了无效位置"
         }
-        return PhoneFile(uri, name, directory, null)
+        // SAF providers may uniquify a name after a concurrent create or
+        // change its extension. Do not report a different project as success.
+        val actual = resolver.query(uri, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+        if (actual != name) {
+            if (!directory) runCatching { DocumentsContract.deleteDocument(resolver, uri) }
+            error("目标文件名冲突或被系统更改，请检查目录并重试")
+        }
+        return PhoneFile(uri, name, directory, null, newDirectory = directory)
     }
 
     private suspend fun parent(relative: String): PhoneFile {
@@ -242,7 +259,7 @@ internal class DocumentTree(
         SharedFile.path(local)
         currentCoroutineContext().ensureActive()
         if (!file.directory) {
-            input(file).use { data -> files.put(local, data) { count.progress(it) } }
+            input(file).use { data -> files.put(local, data.checkLength(file.bytes)) { count.progress(it) } }
             count.complete()
             return
         }

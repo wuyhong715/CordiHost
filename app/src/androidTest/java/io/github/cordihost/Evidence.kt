@@ -7,6 +7,20 @@ import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertTrue
 
+internal fun captureDiagnostic(name: String) {
+    val test = InstrumentationRegistry.getInstrumentation()
+    runCatching {
+        val screen = test.uiAutomation.takeScreenshot() ?: return
+        try {
+            test.targetContext.openFileOutput(name, Context.MODE_PRIVATE).use {
+                screen.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+        } finally {
+            screen.recycle()
+        }
+    }
+}
+
 /** A visible Compose node can still be behind the launch screen or a pending
  * WebView compositor frame. Inspect the screenshot, not just the view tree. */
 internal fun captureRenderedScreen(name: String, contentReady: (Bitmap) -> Boolean = { true }) {

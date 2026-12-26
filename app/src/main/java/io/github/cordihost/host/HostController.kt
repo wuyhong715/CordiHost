@@ -413,7 +413,7 @@ class HostController(
                         if (target.guest) {
                             val modern = "public-v1" in current.value.guestCapabilities
                             val mode = current.value.networkMode
-                            network = GuestNetwork(mode, modern, parent, target::send)
+                            network = GuestNetwork(mode, modern, parent, target::enqueue, target::send)
                             if (mode != NetworkMode.OFFLINE) {
                                 val option = if (modern && mode == NetworkMode.INTERNET) "public" else "1"
                                 target.send(ConsoleCodec.guest("NETWORK", option.toByteArray()))
@@ -531,7 +531,8 @@ class HostController(
         current.update { it.copy(phase = Phase.STOPPING, progress = "正在停止") }
         timeout?.cancel()
         if (state.activeGuest) {
-            session?.send(ConsoleCodec.guest("STOP"))
+            val stopping = session
+            scope.launch { stopping?.enqueue(ConsoleCodec.guest("STOP")) }
             timeout = scope.launch {
                 delay(10000)
                 if (current.value.phase == Phase.STOPPING) current.update { it.copy(ableToForceStop = true) }

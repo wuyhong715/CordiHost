@@ -1,6 +1,8 @@
 package io.github.cordihost.ui
 
 import android.content.Intent
+import android.os.StatFs
+import android.text.format.Formatter
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,6 +22,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import io.github.cordihost.host.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun VmResources(
@@ -27,6 +31,12 @@ internal fun VmResources(
     mode: (NetworkMode) -> Unit, wipe: () -> Unit
 ) {
     val editable = !state.busy && !state.deleting
+    val context = LocalContext.current
+    val available by produceState<Long?>(null, context, state.phase, state.deleting, state.diskGiB) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { StatFs(context.filesDir.path).availableBytes }.getOrNull()
+        }
+    }
     Section("Debian 虚拟机") {
         val maximum = state.deviceMemoryMiB.coerceAtLeast(1536)
         ResourceMenu("内存", state.memory, RuntimePolicy.memoryChoices.filter { it <= maximum },
@@ -47,7 +57,13 @@ internal fun VmResources(
             Text("将在下次启动时从 " + installed + " GiB 扩容。此操作无法缩小磁盘，请先备份重要文件。",
                 color = Warm, fontSize = 13.sp)
         }
-        Hint("按写入量占用手机空间。运行时无法调整资源。磁盘位于 /data/local/tmp，系统清理可能移除它，卸载前请导出数据并删除磁盘。")
+        available?.let { free ->
+            val low = free < 2L * RuntimePolicy.GIB
+            Text("手机可用空间 · " + Formatter.formatShortFileSize(context, free) +
+                if (low) "，建议至少留出 2 GiB" else "",
+                color = if (low) Warm else Muted, fontSize = 14.sp)
+        }
+        Hint("磁盘按写入量占用手机空间，只能扩容。系统可能清理 /data/local/tmp 中的磁盘，卸载前请导出数据并删除磁盘。")
         if (state.disk == true) {
             TextButton(wipe, enabled = editable && state.probe.capability != Capability.CHECKING) {
                 Mark(Glyph.Trash, tint = if (editable) Alert else Muted)

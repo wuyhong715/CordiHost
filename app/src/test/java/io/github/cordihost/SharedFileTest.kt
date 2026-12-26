@@ -1,10 +1,25 @@
 package io.github.cordihost
 
 import io.github.cordihost.terminal.SharedFile
+import io.github.cordihost.terminal.checkLength
 import org.junit.Assert.*
 import org.junit.Test
 
 class SharedFileTest {
+    @Test fun streamOnlyAcceptsAnExactKnownSizeOrAnUnknownOne() {
+        val payload = ByteArray(131077) { it.toByte() }
+        val size = payload.size.toLong()
+        for (expected in listOf(null, size)) {
+            assertArrayEquals(payload, payload.inputStream().checkLength(expected).readBytes())
+        }
+        for (invalid in listOf(0L, size - 1, size + 1, 5L shl 30)) {
+            assertThrows(IllegalStateException::class.java) {
+                payload.inputStream().checkLength(invalid).readBytes()
+            }
+        }
+        assertEquals(-1, ByteArray(0).inputStream().checkLength(0).read())
+    }
+
     @Test
     fun singleReadableNameOnly() {
         for (name in listOf("目录 项目.tar", ".gitignore", "笔记📎.txt", "archive.zip")) {

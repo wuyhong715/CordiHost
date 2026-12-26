@@ -4,9 +4,9 @@ mkdir -p evidence
 capture() {
     adb logcat -b crash -d > evidence/crashes.txt || true
     adb shell dumpsys activity exit-info io.github.cordihost > evidence/exits.txt || true
-    adb logcat -d -s CordiCheck:I ActivityManager:W lmkd:I > evidence/progress.txt || true
+    if [[ -n "${log_pid:-}" ]]; then kill "$log_pid" 2>/dev/null || true; fi
     adb exec-out screencap -p > evidence/last-screen.png || true
-    for file in home terminal linux linux-decoded android-desktop exchange agent consent preview folder browser; do
+    for file in home terminal linux linux-decoded android-desktop exchange agent consent preview folder browser resources browser-debug picker-debug; do
         if adb shell run-as io.github.cordihost test -s "files/$file.png"; then
             adb exec-out run-as io.github.cordihost cat "files/$file.png" > "evidence/$file.png"
         fi
@@ -37,6 +37,8 @@ for _ in $(seq 1 180); do
     sleep 1
 done
 listening
+adb logcat -T 1 -s CordiCheck:I ActivityTaskManager:I AndroidRuntime:E chromium:W lmkd:I > evidence/progress.txt &
+log_pid=$!
 adb shell am instrument -w -r -e projectFixture "$fixture" io.github.cordihost.test/io.github.cordihost.HostTestRunner | tee evidence/device.txt
 grep -Eq 'OK \([1-9][0-9]* tests?\)' evidence/device.txt
 adb exec-out cat "/sdcard/$fixture/result/说明.txt" | cmp - "$RUNNER_TEMP/readme.txt"

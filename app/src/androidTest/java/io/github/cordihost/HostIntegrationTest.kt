@@ -14,6 +14,7 @@ import io.github.cordihost.host.Access
 import io.github.cordihost.host.Backend
 import io.github.cordihost.host.HostApplication
 import io.github.cordihost.host.IncomingShare
+import io.github.cordihost.host.NetworkMode
 import io.github.cordihost.host.Phase
 import java.io.File
 import java.nio.file.Files
@@ -32,6 +33,7 @@ class HostIntegrationTest {
         compose.waitUntil(15000) { host.state.value.access == Access.MISSING }
         compose.onNodeWithText("打开终端").performScrollTo().assertIsDisplayed()
         captureRenderedScreen("home.png")
+        verifyResources()
         compose.onNodeWithText("打开终端").performClick()
         compose.waitUntil(20000) { host.state.value.phase in setOf(Phase.ACTIVE, Phase.FAILED) }
         assertEquals(host.state.value.error, Phase.ACTIVE, host.state.value.phase)
@@ -86,6 +88,29 @@ class HostIntegrationTest {
         compose.onNodeWithText("停止").performClick()
         compose.waitUntil(10000) { host.state.value.phase == Phase.IDLE }
         assertTrue(result.exists())
+    }
+
+    private fun verifyResources() {
+        val initial = host.state.value
+        compose.runOnUiThread { host.networkMode(NetworkMode.INTERNET) }
+        compose.onNodeWithContentDescription("环境设置").performClick()
+        compose.waitUntil(12000) {
+            compose.onAllNodesWithText("手机可用空间", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        captureRenderedScreen("resources.png")
+        compose.onNodeWithText("单核").performClick()
+        compose.onNodeWithText("系统磁盘").performClick()
+        compose.onNodeWithText("1 TiB").performScrollTo().performClick()
+        compose.onNodeWithText("仅 HTTPS").performScrollTo().performClick()
+        assertFalse(host.state.value.matchHost)
+        assertEquals(1024, host.state.value.diskGiB)
+        assertEquals(NetworkMode.HTTPS, host.state.value.networkMode)
+        compose.runOnUiThread {
+            host.cpu(initial.matchHost)
+            host.diskSize(initial.diskGiB)
+            host.networkMode(initial.networkMode)
+        }
+        compose.onNodeWithContentDescription("返回工作区").performClick()
     }
 
     private fun verifyBridge() {
@@ -163,7 +188,14 @@ class HostIntegrationTest {
         val folder = File(context.filesDir, "home/Share")
         fun imported() = folder.listFiles().orEmpty().filter { it.name.startsWith("shared-") }
         val before = imported()
-        compose.runOnUiThread { compose.activity.startActivity(incoming) }
+        // Exercise the existing singleTop instance without changing the launch
+        // intent that ActivityScenario uses to track its lifecycle.
+        val activity = compose.activity
+        val original = activity.intent
+        compose.runOnUiThread {
+            InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(activity, incoming)
+            activity.intent = original
+        }
         compose.waitUntil(10000) { compose.onAllNodesWithText("导入").fetchSemanticsNodes().isNotEmpty() }
         assertEquals(before, imported())
         compose.onNodeWithText("导入").performClick()

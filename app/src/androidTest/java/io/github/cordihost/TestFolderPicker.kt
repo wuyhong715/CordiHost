@@ -14,13 +14,19 @@ internal object TestFolderPicker {
     private fun waitFor(label: String, action: (AccessibilityNodeInfo) -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + 25000
         val windows = InstrumentationRegistry.getInstrumentation().uiAutomation
+        var active: CharSequence? = null
         do {
             SystemClock.sleep(180)
             val root = windows.rootInActiveWindow ?: continue
+            active = root.packageName
             if (root.packageName?.toString() !in setOf("com.google.android.documentsui", "com.android.documentsui")) continue
-            if (action(root)) return
+            if (action(root)) {
+                android.util.Log.i("CordiCheck", "DocumentsUI accepted $label")
+                return
+            }
         } while (SystemClock.elapsedRealtime() < deadline)
-        error("DocumentsUI did not offer $label")
+        captureDiagnostic("picker-debug.png")
+        error("DocumentsUI did not offer $label in $active")
     }
 
     private fun AccessibilityNodeInfo.matching(text: String): AccessibilityNodeInfo? =

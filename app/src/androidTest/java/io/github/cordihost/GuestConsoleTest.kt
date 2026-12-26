@@ -101,8 +101,6 @@ class GuestConsoleTest {
             assertOutput(host, "curl --noproxy '*' -4 -fsSI --max-time 42 https://deb.debian.org/debian/ >/dev/null && echo TLS-''PASS", "TLS-PASS")
             assertOutput(host, "curl -x http://127.0.0.1:3128 -fsSI --max-time 40 https://deb.debian.org/debian/ >/dev/null && echo PROXY-''PASS", "PROXY-PASS")
             assertOutput(host, "echo persisted > ~/cordihost-test && echo DISK-''OK", "DISK-OK")
-            verifyPreview(host)
-            verifyAndroidAgent(host)
             roundTrip(checkNotNull(host.activeFiles))
             assertOutput(host, "test \"$(stat -c %s 'Share/测试项目 01.bin')\" = 327681 && echo SHARE-''OK", "SHARE-OK")
             compose.runOnUiThread { host.keys("clear\r") }
@@ -153,6 +151,10 @@ class GuestConsoleTest {
             }
             compose.waitUntil(15000) { context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT }
             compose.onNodeWithContentDescription("返回终端").performClick()
+            val preview = runCatching { verifyPreview(host) }
+            preview.exceptionOrNull()?.let { android.util.Log.e("CordiCheck", "Preview failed", it) }
+            verifyAndroidAgent(host)
+            preview.getOrThrow()
             compose.onNodeWithContentDescription("停止会话").performClick()
             compose.onNodeWithText("停止").performClick()
             compose.waitUntil(50000) { host.state.value.phase == Phase.IDLE && !machine.bound }
@@ -188,9 +190,12 @@ class GuestConsoleTest {
             }
             assertTrue(response, response.contains("200 OK") && response.trimEnd().endsWith("persisted"))
         }
-        verifyBrowser()
-        compose.onNodeWithContentDescription("关闭映射 18765").performClick()
-        compose.onNodeWithContentDescription("返回").performClick()
+        try {
+            verifyBrowser()
+        } finally {
+            compose.onNodeWithContentDescription("关闭映射 18765").performClick()
+            compose.onNodeWithContentDescription("返回").performClick()
+        }
         assertTrue(host.state.value.previews.isEmpty())
         assertTrue(runCatching { Socket("127.0.0.1", 18765).close() }.isFailure)
     }
@@ -210,28 +215,33 @@ class GuestConsoleTest {
             }
         }
         test.addMonitor(monitor)
+        var active: String? = null
         try {
             compose.onNodeWithContentDescription("在浏览器打开端口 18765").performClick()
             assertEquals("http://127.0.0.1:18765/", observed.get())
-            val until = SystemClock.elapsedRealtime() + 35000
+            val until = SystemClock.elapsedRealtime() + 45000
             do {
                 SystemClock.sleep(220)
                 val root = test.uiAutomation.rootInActiveWindow ?: continue
-                if (root.packageName?.toString() == browser &&
-                    root.findAccessibilityNodeInfosByText("CordiHost preview").isNotEmpty()) {
+                active = root.packageName?.toString()
+                if (active == browser && root.findAccessibilityNodeInfosByText("CordiHost preview")
+                    .any { it.isVisibleToUser && it.text?.toString() == "CordiHost preview" }) {
                     captureRenderedScreen("browser.png")
-                    test.uiAutomation.executeShellCommand("input keyevent KEYCODE_BACK").use {
-                        ParcelFileDescriptor.AutoCloseInputStream(it).use { input -> input.readBytes() }
-                    }
-                    compose.waitUntil(15000) {
-                        compose.onAllNodesWithContentDescription("关闭映射 18765").fetchSemanticsNodes().isNotEmpty()
-                    }
                     return
                 }
             } while (SystemClock.elapsedRealtime() < until)
-            fail("The independent WebView did not render the page title returned by Debian")
+            captureDiagnostic("browser-debug.png")
+            fail("Missing Debian title in $browser, active window $active")
         } finally {
             test.removeMonitor(monitor)
+            if (active == browser) {
+                test.uiAutomation.executeShellCommand("input keyevent KEYCODE_BACK").use {
+                    ParcelFileDescriptor.AutoCloseInputStream(it).use { input -> input.readBytes() }
+                }
+                compose.waitUntil(15000) {
+                    test.uiAutomation.rootInActiveWindow?.packageName?.toString() == context.packageName
+                }
+            }
         }
     }
 
@@ -256,7 +266,7 @@ class GuestConsoleTest {
     private fun verifyProjectFolder(host: HostController, label: String) {
         val folders = host.agent.folders
         fun select(write: Boolean): String {
-            if (write) compose.onNodeWithContentDescription("允许在所选目录中新建文件").performClick()
+            if (write) compose.onNodeWithContentDescription("允许在所选目录中新建文件").performScrollTo().performClick()
             compose.onNodeWithText("选择手机目录").performScrollTo().performClick()
             TestFolderPicker.allowFixture(label)
             compose.waitUntil(15000) {
@@ -269,14 +279,14 @@ class GuestConsoleTest {
         assertOutput(host, "cordi write $alias/blocked.txt denied 2>&1 | grep -q 只读 && echo READONLY-''OK", "READONLY-OK")
         assertOutput(host, "cordi pull $alias/Project project && test -s Share/project/src/cordi.c && echo PULL-''OK", "PULL-OK")
         assertEquals(alias, select(true))
-        compose.onNodeWithText("读取和新建").assertIsDisplayed()
+        compose.onNodeWithText("读取和新建").performScrollTo().assertIsDisplayed()
         captureRenderedScreen("folder.png")
         assertOutput(host, "echo from-debian > Share/project/new.txt && cordi push project $alias/result && echo PUSH-''OK", "PUSH-OK")
         assertOutput(host, "cordi write $alias/result/new.txt conflict >/dev/null 2>&1 || echo CONFLICT-''OK", "CONFLICT-OK")
         val read = """{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"android_read","arguments":{"remote":"$alias/result/说明.txt"}}}"""
         assertOutput(host, "echo '$read' | cordi mcp | grep -q 来自手机 && echo MCPREAD-''OK", "MCPREAD-OK")
         val grant = folders.state.value.grants.single { it.label == label }
-        compose.onNodeWithText("移除").performClick()
+        compose.onNodeWithText("移除").performScrollTo().performClick()
         compose.onNode(hasText("移除") and hasAnyAncestor(isDialog())).performClick()
         compose.waitUntil(15000) { grant !in folders.state.value.grants }
         assertFalse(context.contentResolver.persistedUriPermissions.any { it.uri == grant.uri })
@@ -340,7 +350,10 @@ class GuestConsoleTest {
                 cursor = it.first
                 text += String(it.second)
             }
-            if (text.contains(expected)) return
+            if (text.contains(expected)) {
+                android.util.Log.i("CordiCheck", "Confirmed $expected")
+                return
+            }
             SystemClock.sleep(150)
         }
         fail("No $expected in ${text.takeLast(800)}")

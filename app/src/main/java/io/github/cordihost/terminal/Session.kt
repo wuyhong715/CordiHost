@@ -12,11 +12,16 @@ import java.io.File
 import java.io.OutputStream
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 abstract class Session(val guest: Boolean) : Closeable {
     internal abstract val files: WorkspaceFiles?
@@ -27,6 +32,20 @@ abstract class Session(val guest: Boolean) : Closeable {
     protected abstract fun disconnect()
 
     fun send(data: ByteArray) = queue.trySend(data).isSuccess
+
+    /** Bulk streams can suspend while the console drains. Do not block the
+     * UI or the incoming console reader, which also processes flow control. */
+    internal suspend fun enqueue(data: ByteArray): Boolean = try {
+        withTimeoutOrNull(60000) {
+            queue.send(data)
+            true
+        } == true
+    } catch (_: ClosedSendChannelException) {
+        false
+    } catch (_: CancellationException) {
+        currentCoroutineContext().ensureActive()
+        false
+    }
     fun keys(bytes: ByteArray): Boolean {
         for (offset in bytes.indices step ConsoleCodec.MAX_CHUNK) {
             val data = bytes.copyOfRange(offset, minOf(offset + ConsoleCodec.MAX_CHUNK, bytes.size))
@@ -58,7 +77,7 @@ abstract class Session(val guest: Boolean) : Closeable {
 
     final override fun close() {
         if (closed.compareAndSet(false, true)) {
-            queue.close()
+            queue.cancel()
             disconnect()
         }
     }
@@ -92,7 +111,7 @@ class GuestSession(service: IVirtualMachineHost, instance: String, state: HostSt
             "CAPS" -> {
                 val caps = packet.text().split(' ')
                 if (files == null && ("share-v1" in caps || "share-v2" in caps)) {
-                    files = GuestFiles("share-v2" in caps, ::send)
+                    files = GuestFiles("share-v2" in caps, ::send, ::enqueue)
                 }
                 consume(packet)
             }

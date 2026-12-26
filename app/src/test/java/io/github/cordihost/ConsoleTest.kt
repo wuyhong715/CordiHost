@@ -2,10 +2,63 @@ package io.github.cordihost
 
 import io.github.cordihost.terminal.*
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 
 class ConsoleTest {
+    private class QueuedSession : Session(true) {
+        override val files: WorkspaceFiles? = null
+        val delivered = ByteArrayOutputStream()
+        private val last = CountDownLatch(1)
+        override val output = object : OutputStream() {
+            override fun write(b: Int) {
+                delivered.write(b)
+                if (b == 2) last.countDown()
+            }
+        }
+        override fun receive(consume: (Packet) -> Unit) {
+            check(last.await(8, TimeUnit.SECONDS))
+        }
+        override fun disconnect() = last.countDown()
+
+        fun fill(): Int {
+            var n = 0
+            while (send(byteArrayOf(1))) check(++n < 10000)
+            return n
+        }
+    }
+
+    @Test fun fullQueueWaitsForCapacityAndPreservesOrder() = runBlocking {
+        QueuedSession().use { channel ->
+            val n = channel.fill()
+            val waiting = async(start = CoroutineStart.UNDISPATCHED) { channel.enqueue(byteArrayOf(2)) }
+            assertFalse(waiting.isCompleted)
+            val pump = launch { channel.run {} }
+            assertTrue(withTimeout(10000) { waiting.await() })
+            pump.join()
+            assertArrayEquals(ByteArray(n) { 1 } + byteArrayOf(2), channel.delivered.toByteArray())
+        }
+    }
+
+    @Test fun shutdownUnblocksPendingSenders() = runBlocking {
+        val channel = QueuedSession()
+        channel.fill()
+        val waiting = async(start = CoroutineStart.UNDISPATCHED) { channel.enqueue(byteArrayOf(2)) }
+        assertFalse(waiting.isCompleted)
+        channel.close()
+        assertFalse(withTimeout(2000) { waiting.await() })
+        assertFalse(channel.send(byteArrayOf(3)))
+    }
+
     @Test fun fragmentedConsoleAndBootNoise() {
         val frame = ByteArray(90000) { it.toByte() }
         val wire = "Created VM\nCH1 OUT !\nCH1 HELLO ZGViaWFuLTEzIGFybTY0IHYx\r\n".toByteArray() +

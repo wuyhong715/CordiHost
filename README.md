@@ -147,7 +147,8 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | cordi mcp
 - [guest](guest) 在 ARM64 临时容器中通过 Debian 签名仓库构建系统。QEMU 使用与 Android 相同的内核、initramfs、启动参数和 virtio-console，检查架构、PTY、尺寸变更、桌面键鼠和关机。已验收的镜像按来宾源码哈希缓存。
 - [app](app/src/main) 用 Kotlin、Compose、AIDL 和离线 xterm.js 构建。APK 中的 `.chz` 是 gzip 数据，专用扩展名避免 Android 构建工具自动展开。CI 检查归档中的真实文件和哈希。首启动流式解压并校验 SHA-256，跳过零块分配，完成后才替换目标文件。
 - [native/pty.c](native/pty.c) 通过 NDK 编译为独立进程。兼容终端与 AVF 使用独立输入通道。旧会话的输入、命令行和图形内容不写入诊断日志。
-- [设备验收](app/src/androidTest) 在一次性 Android 模拟器中检查终端文字渲染、应用 UID、会话重建、本机 Git 操作、启动失败降级和稀疏盘解压与复用。联合测试仅在测试包中将 VM 控制端替换为 QEMU，覆盖 Android 与真实 ARM64 Debian 之间的控制台协议、DNS、直接 HTTPS、代理、环回预览、文件分块、Agent 命令与分享确认。**这项测试不能证明某台手机的 AVF、SELinux 或厂商策略允许创建虚拟机。**
+- [设备验收](app/src/androidTest) 在一次性 Android 模拟器中检查终端渲染、应用 UID、会话重建、本机 Git 操作、资源选择、启动失败降级和稀疏盘解压与复用。联合测试仅在测试包中将 VM 控制端替换为 QEMU，验证 Android 与真实 ARM64 Debian 之间的控制台、DNS、直接 HTTPS、代理和图形输入。单独测试 APK 中的 WebView 用另一个应用 UID 打开映射的来宾网页，交付包不含测试浏览器。
+- 两种后端均往返传输 33 MiB 加 11 字节的测试文件并比较 SHA-256。系统目录选择器只对 CI 创建的临时项目确认授权。验收覆盖只读限制、重新授权、递归复制、中文 MCP 读取、拒绝覆盖、撤权、分享确认与取消。工作流还会在宿主之外核对导出的文件、关机后数据与 ext4 文件系统。**模拟器测试不能证明某台手机的 AVF、SELinux 或厂商策略允许创建虚拟机。**
 
 ## 参考资料
 

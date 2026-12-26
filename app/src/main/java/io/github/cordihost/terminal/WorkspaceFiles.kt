@@ -6,6 +6,7 @@ import android.system.OsConstants
 import android.system.StructStat
 import java.io.File
 import java.io.FileInputStream
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -53,6 +54,23 @@ internal data class SharedFile(val name: String, val bytes: Long, val directory:
             checkName(name)
             return (if (parent.isEmpty()) name else "$parent/$name").also { path(it) }
         }
+    }
+}
+
+/** A document provider can finish early without reporting an I/O error.
+ * Check a known length before the workspace publishes the incoming file. */
+internal fun InputStream.checkLength(expected: Long?): InputStream {
+    if (expected == null) return this
+    require(expected >= 0)
+    return object : FilterInputStream(this) {
+        private var remaining = expected
+        private fun received(count: Int) {
+            if (count >= 0) remaining -= count.toLong()
+            check(remaining >= 0 && (count >= 0 || remaining == 0L)) { "源文件大小已变化或未读完，请重试" }
+        }
+        override fun read(): Int = super.read().also { received(if (it == -1) -1 else 1) }
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+            super.read(buffer, offset, length).also(::received)
     }
 }
 
@@ -123,17 +141,26 @@ internal class LocalFiles(home: File) : WorkspaceFiles {
 
     override suspend fun list(folder: String, after: String): List<SharedFile> {
         val parent = folder(folder)
-        val paths = checkNotNull(parent.list()) { "无法读取共享目录" }
-        return paths.asSequence().filter { it > after }.sorted().mapNotNull { name ->
-            runCatching {
-                val info = Os.lstat(File(parent, name).path)
-                when {
-                    allowed(info) -> SharedFile(name, info.st_size)
-                    OsConstants.S_ISDIR(info.st_mode) && info.st_uid == Process.myUid() -> SharedFile(name, 0, true)
-                    else -> null
-                }
-            }.getOrNull()
-        }.take(SharedFile.PAGE).toList()
+        val page = sortedMapOf<String, SharedFile>()
+        val task = currentCoroutineContext()
+        Files.newDirectoryStream(parent.toPath()).use { paths ->
+            for (path in paths) {
+                task.ensureActive()
+                val name = path.fileName.toString()
+                if (name <= after || page.size == SharedFile.PAGE && name >= page.lastKey()) continue
+                val item = runCatching {
+                    val info = Os.lstat(path.toString())
+                    when {
+                        allowed(info) -> SharedFile(name, info.st_size)
+                        OsConstants.S_ISDIR(info.st_mode) && info.st_uid == Process.myUid() -> SharedFile(name, 0, true)
+                        else -> null
+                    }
+                }.getOrNull() ?: continue
+                page[name] = item
+                if (page.size > SharedFile.PAGE) page.remove(page.lastKey())
+            }
+        }
+        return page.values.toList()
     }
 
     override suspend fun mkdir(path: String) {
@@ -182,7 +209,10 @@ internal class LocalFiles(home: File) : WorkspaceFiles {
     }
 }
 
-internal class GuestFiles(override val modern: Boolean, private val send: (ByteArray) -> Boolean) : WorkspaceFiles {
+internal class GuestFiles(
+    override val modern: Boolean, private val send: (ByteArray) -> Boolean,
+    private val enqueue: suspend (ByteArray) -> Boolean
+) : WorkspaceFiles {
     private class Request(val id: Int, val result: CompletableDeferred<Packet> = CompletableDeferred())
     private val pending = ConcurrentHashMap<Int, Request>()
     private val closed = AtomicBoolean()
@@ -200,11 +230,11 @@ internal class GuestFiles(override val modern: Boolean, private val send: (ByteA
         pending.clear()
     }
 
-    private fun request(kind: String, data: ByteArray = byteArrayOf()): Request {
+    private suspend fun request(kind: String, data: ByteArray = byteArrayOf()): Request {
         val request = Request(++counter)
         val payload = ByteBuffer.allocate(4 + data.size).putInt(request.id).put(data).array()
         pending[request.id] = request
-        check(!closed.get() && send(ConsoleCodec.guest(kind, payload))) { "终端繁忙或虚拟机已断开" }
+        check(!closed.get() && enqueue(ConsoleCodec.guest(kind, payload))) { "终端繁忙或虚拟机已断开" }
         return request
     }
 

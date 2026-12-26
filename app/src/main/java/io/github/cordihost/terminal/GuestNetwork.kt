@@ -29,6 +29,7 @@ internal class GuestNetwork(
     private val mode: NetworkMode = NetworkMode.HTTPS,
     private val modern: Boolean = false,
     parent: Job? = null,
+    private val enqueue: (suspend (ByteArray) -> Boolean)? = null,
     private val send: (ByteArray) -> Boolean
 ) : Closeable {
     private val lifetime = SupervisorJob(parent)
@@ -55,7 +56,7 @@ internal class GuestNetwork(
                     domain = if (body.size <= 257) String(body, 4, body.size - 4, Charsets.US_ASCII) else ""
                     dest = null
                     if (mode == NetworkMode.OFFLINE || !PublicHttps.domain(domain)) {
-                        write("NETDONE", id)
+                        reject(id)
                         return
                     }
                 } else {
@@ -63,13 +64,13 @@ internal class GuestNetwork(
                     val parsed = NetworkAddress.parse(body)
                     if (mode != NetworkMode.INTERNET || parsed == null || !parsed.first.public ||
                         parsed.second != body.size) {
-                        write("NETDONE", id)
+                        reject(id)
                         return
                     }
                     dest = parsed.first
                 }
                 if (streams.size >= MAX_TCP) {
-                    write("NETDONE", id)
+                    reject(id)
                     return
                 }
                 open(Stream(id, Socket()), dest, domain)
@@ -107,10 +108,15 @@ internal class GuestNetwork(
         }
     }
 
-    private fun write(kind: String, id: Int, data: ByteArray = byteArrayOf(), count: Int = data.size): Boolean {
+    private fun reject(id: Int) {
+        send(ConsoleCodec.guest("NETDONE", ByteBuffer.allocate(4).putInt(id).array()))
+    }
+
+    private suspend fun write(kind: String, id: Int, data: ByteArray = byteArrayOf(), count: Int = data.size): Boolean {
         if (closed.get()) return false
         val bytes = ByteBuffer.allocate(count + 4).putInt(id).put(data, 0, count).array()
-        return send(ConsoleCodec.guest(kind, bytes))
+        val wire = ConsoleCodec.guest(kind, bytes)
+        return enqueue?.invoke(wire) ?: send(wire)
     }
 
     private inner class Stream(val id: Int, val socket: Socket, val preview: PreviewPort? = null) : Closeable {

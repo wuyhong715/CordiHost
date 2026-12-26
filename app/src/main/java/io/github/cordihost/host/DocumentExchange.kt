@@ -10,6 +10,7 @@ import android.system.ErrnoException
 import android.system.OsConstants
 import io.github.cordihost.terminal.SharedFile
 import io.github.cordihost.terminal.WorkspaceFiles
+import io.github.cordihost.terminal.checkLength
 import java.io.IOException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,7 +84,7 @@ internal class DocumentExchange(
                 val job = currentCoroutineContext()[Job]!!
                 current.update { if (job.isActive) it.copy(working = label, total = selected.second, bytes = 0) else it }
                 checkNotNull(resolver.openInputStream(source)) { "无法打开文件" }.use {
-                    files.put(path, it, progress)
+                    files.put(path, it.checkLength(selected.second), progress)
                 }
             }
             if (selection.documents.size > 1) "已导入 " + selection.documents.size + " 个文件"

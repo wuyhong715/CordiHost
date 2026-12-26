@@ -78,10 +78,11 @@ class GuestNetworkTest {
     @Test fun denyLocalSpecialAndDocumentationAddresses() {
         for (name in listOf("127.0.0.1", "10.1.1.1", "169.254.1.2", "100.64.0.1", "172.31.1.2", "192.168.1.1",
             "::", "::1", "2001:db8::1", "2002:7f00:1::", "fc00::8", "::ffff:10.1.1.1", "fe80::42",
-            "203.0.113.1", "224.0.0.1", "240.0.0.1", "198.18.1.1")) {
+            "203.0.113.1", "224.0.0.1", "240.0.0.1", "198.18.1.1", "192.0.0.2", "192.0.2.10")) {
             assertFalse(name, PublicHttps.permitted(InetAddress.getByName(name)))
         }
         assertTrue(PublicHttps.permitted(InetAddress.getByName("1.1.1.1")))
+        assertTrue(PublicHttps.permitted(InetAddress.getByName("192.0.78.9")))
         assertTrue(PublicHttps.permitted(InetAddress.getByName("2606:4700:4700::1111")))
     }
 
