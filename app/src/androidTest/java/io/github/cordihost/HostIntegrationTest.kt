@@ -4,12 +4,14 @@ import android.app.Application
 import android.os.Process
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.cordihost.host.Access
 import io.github.cordihost.host.Backend
 import io.github.cordihost.host.HostApplication
 import io.github.cordihost.host.Phase
 import java.io.File
+import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.*
 import org.junit.Rule
@@ -65,16 +67,15 @@ class HostIntegrationTest {
         assertEquals(Process.myUid().toString(), lines[0])
         assertTrue(lines[1].startsWith("/dev/pts/"))
         assertTrue(lines[2].split(" ").all { it.toInt() > 0 })
-        val output = AtomicReference("false")
-        compose.waitUntil(12000) {
-            compose.runOnUiThread {
-                webView(root)?.evaluateJavascript(
-                    "root.clientHeight > 100 && document.body.innerText.includes('READY-PTY')",
-                    output::set
-                )
-            }
-            output.get() == "true"
-        }
+        awaitVisible("READY-PTY")
+        val run = host.state.value.runId
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        assertEquals(Phase.ACTIVE, host.state.value.phase)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.activityRule.scenario.recreate()
+        awaitVisible("READY-PTY")
+        assertEquals(run, host.state.value.runId)
+        verifyProjectTools()
         screenshot("terminal.png")
         compose.onNodeWithContentDescription("返回工作区").performClick()
         compose.onNodeWithText("进入终端").performClick()
@@ -82,5 +83,45 @@ class HostIntegrationTest {
         compose.onNodeWithText("停止").performClick()
         compose.waitUntil(10000) { host.state.value.phase == Phase.IDLE }
         assertTrue(result.exists())
+    }
+
+    private fun awaitVisible(expected: String) {
+        val root = compose.activity.window.decorView
+        val output = AtomicReference("false")
+        compose.waitUntil(12000) {
+            compose.runOnUiThread {
+                webView(root)?.evaluateJavascript(
+                    "root.clientHeight > 100 && document.body.innerText.includes('$expected')",
+                    output::set
+                )
+            }
+            output.get() == "true"
+        }
+    }
+
+    private fun verifyProjectTools() {
+        val home = File(context.filesDir, "home")
+        val project = Files.createTempDirectory(home.toPath(), "project-").toFile()
+        try {
+            val checks = listOf(
+                "git init -q -b main", "echo cordihost > note", "git add note",
+                "git -c user.name=Test -c user.email=test@example.org commit -qm local-commit",
+                "git log -1 --format=%s", "rg cordihost note", "curl --version",
+                "test -x \"\$GIT_EXEC_PATH/git-remote-https\""
+            ).joinToString(" && ")
+            val command = "(cd ${project.name} && ($checks) > check.log 2>&1; echo \$? > done)"
+            compose.runOnUiThread { host.keys("$command\r") }
+            val done = File(project, "done")
+            compose.waitUntil(30000) { done.length() > 0 }
+            val log = File(project, "check.log").readText()
+            assertEquals(log, "0", done.readText().trim())
+            assertTrue(log, log.contains("local-commit") && log.contains("cordihost") && log.contains("curl "))
+            compose.runOnUiThread {
+                host.keys("clear\runame -m\rid -u\rtty\rstty size\rgit --version\rrg --version | head -1\r")
+            }
+            awaitVisible("ripgrep ")
+        } finally {
+            project.deleteRecursively()
+        }
     }
 }

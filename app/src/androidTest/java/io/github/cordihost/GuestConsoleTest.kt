@@ -23,15 +23,43 @@ class GuestConsoleTest {
     private val test = InstrumentationRegistry.getInstrumentation()
     private val context get() = test.targetContext
     private val application get() = context.applicationContext as DeviceTestApplication
+    private lateinit var machine: QemuAccess
 
     @get:Rule(order = 0) val installGuest: ExternalResource = object : ExternalResource() {
         override fun before() = test.runOnMainSync {
-            application.guest = HostController(context, machine = "aarch64") { _, update, _ -> QemuAccess(update) }
+            application.guest = HostController(context, machine = "aarch64") { _, update, _ ->
+                QemuAccess(update).also { machine = it }
+            }
         }
 
         override fun after() = test.runOnMainSync { application.guest = null }
     }
     @get:Rule(order = 1) val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun failedVmStartOnlyFallsBackInAutoMode() {
+        val host = checkNotNull(application.guest)
+        machine.reject = true
+        try {
+            compose.runOnUiThread { host.preference(Preference.AVF) }
+            compose.waitUntil(15000) { host.state.value.selection == Backend.AVF }
+            compose.onNodeWithText("启动虚拟机").performClick()
+            compose.waitUntil(15000) { host.state.value.phase == Phase.FAILED }
+            assertEquals("模拟设备拒绝创建虚拟机", host.state.value.error)
+            assertEquals(Backend.AVF, host.state.value.backend)
+            compose.onNodeWithText("自动").performClick()
+            compose.waitUntil(15000) { host.state.value.selection == Backend.AVF }
+            compose.onNodeWithText("启动虚拟机").performClick()
+            compose.waitUntil(20000) { host.state.value.phase == Phase.ACTIVE }
+            assertEquals(Backend.NATIVE, host.state.value.backend)
+            assertEquals("模拟设备拒绝创建虚拟机", host.state.value.fallback)
+            assertOutput(host, "id -u", android.os.Process.myUid().toString())
+        } finally {
+            compose.runOnUiThread { host.stop() }
+            compose.waitUntil(15000) { !host.state.value.busy }
+            compose.runOnUiThread { host.preference(Preference.AUTO) }
+        }
+    }
 
     @Test
     fun androidDrivesDebianOverTheGuestConsole() {
@@ -115,6 +143,7 @@ class GuestConsoleTest {
 
     /** The reverse port exists only in the disposable CI emulator. */
     private class QemuAccess(val update: (Access) -> Unit) : VmAccess, IVirtualMachineHost.Stub() {
+        @Volatile var reject = false
         private var socket: Socket? = null
         override fun listen() = Unit
         override fun foreground(value: Boolean) { if (value) refresh() }
@@ -129,6 +158,7 @@ class GuestConsoleTest {
         override fun close() { socket?.close() }
 
         override fun start(instance: String, memoryMiB: Int, console: ParcelFileDescriptor) {
+            check(!reject) { "模拟设备拒绝创建虚拟机" }
             val link = Socket("127.0.0.1", 14765)
             socket = link
             val fromApp = ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(console.fileDescriptor))

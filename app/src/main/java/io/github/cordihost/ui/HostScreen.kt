@@ -406,7 +406,7 @@ private fun Details(
             }
             Prerequisites(state, host, allowRoot)
             Section("兼容终端") {
-                Text("内置 BusyBox 和交互式 PTY，主目录保存在应用私有空间。与 Debian 磁盘分开，无法直接运行 Debian 软件包。",
+                Text("提供 BusyBox、Git、curl 和 ripgrep（rg）。主目录保存在应用私有空间，与 Debian 磁盘分开。命令使用应用权限，可通过手机网络联网。",
                     color = Muted, fontSize = 14.sp, lineHeight = 22.sp)
                 if (state.hasTermux) TextButton({ context.openPackage("com.termux") }) {
                     Text("打开 Termux"); Spacer(Modifier.width(6.dp)); Mark(Glyph.External)

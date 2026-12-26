@@ -1,49 +1,107 @@
-"""Prepare Bionic binaries for both supported ABIs from the signed Termux archive.
-Hashes are pinned from its verified InRelease and Packages.gz indexes. The APK
-installer only extracts lib*.so names, so give libbusybox a compatible SONAME.
+"""Prepare Bionic programs for the PTY from the signed Termux package index.
+
+All binaries stay in the signed APK's native library directory. Android only
+installs lib*.so names. Rewrite the versioned SONAMEs and each reference to
+them as a unit so the loader never needs to search writable directories.
 """
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
 
-hashes = json.loads(Path('scripts/termux-assets.json').read_text())
+lock = Path('scripts/termux-assets.json')
+hashes = json.loads(lock.read_text())
 assets = Path('dist/assets/terminal')
+archives = Path('dist/packages')
+archives.mkdir(parents=True, exist_ok=True)
 base = 'https://packages.termux.dev/apt/termux-main/'
+programs = {
+    'bin/busybox': 'libbusybox.so',
+    'bin/curl': 'libcordicurl.so',
+    'bin/git': 'libcordigit.so',
+    'bin/rg': 'libcordirg.so',
+    'libexec/git-core/git-remote-http': 'libcordigitremote.so',
+}
+renamed = {
+    'libbusybox.so.1.38.0': 'libbbcore.so',
+    'libcrypto.so.4': 'libcordicrypto.so',
+    'libssl.so.4': 'libcordissl.so',
+    'libz.so.1': 'libcordiz.so',
+    'libzstd.so.1': 'libcordizstd.so',
+}
+system_libs = {'libc.so', 'libm.so', 'libdl.so', 'liblog.so'}
 
 
-def patch(file, *args):
-    subprocess.run(['patchelf', '--page-size', '16384', *args, str(file)], check=True)
+def obtain(name, digest):
+    deb = archives / digest
+    if not deb.is_file() or hashlib.sha256(deb.read_bytes()).hexdigest() != digest:
+        print('Downloading', name, flush=True)
+        subprocess.run(['curl', '-fsSL', '--max-time', '90', '--retry', '3',
+                        '--proto', '=https', base + name, '--output', str(deb)], check=True)
+        if hashlib.sha256(deb.read_bytes()).hexdigest() != digest:
+            raise ValueError(f'Unexpected archive content for {name}')
+    return deb
+
+
+def needed(file):
+    return set(subprocess.check_output(['patchelf', '--print-needed', file], text=True).splitlines())
+
+
+def copy_elf(usr, dest, source, filename):
+    output = dest / filename
+    shutil.copyfile(usr / source, output)
+    deps = needed(output)
+    args = ['patchelf', '--page-size', '16384', '--remove-rpath']
+    if Path(source).name in renamed:
+        args += ['--set-soname', filename]
+    for dep in sorted(deps.intersection(renamed)):
+        args += ['--replace-needed', dep, renamed[dep]]
+    subprocess.run([*args, output], check=True)
+    output.chmod(0o755)
+    expected = {renamed.get(d, d) for d in deps}
+    if needed(output) != expected:
+        raise ValueError(f'Unexpected ELF dependencies for {filename}')
+    versions = subprocess.check_output(['readelf', '-V', output], text=True)
+    if not set(re.findall(r'File: (\S+)', versions)).issubset(expected):
+        raise ValueError(f'Unresolved symbol version provider for {filename}')
+    return deps - system_libs
+
+
+def install(usr, dest):
+    required = set()
+    for source, target in programs.items():
+        required.update(copy_elf(usr, dest, source, target))
+    installed = set()
+    while required:
+        lib = min(required)
+        required.remove(lib)
+        if not re.fullmatch(r'lib[\w.\-]+\.so(\.\d+)*', lib):
+            raise ValueError(f'Invalid SONAME {lib}')
+        filename = renamed.get(lib, lib)
+        if not filename.endswith('.so'):
+            raise ValueError(f'Unmapped SONAME {lib}')
+        installed.add(lib)
+        required.update(copy_elf(usr, dest, 'lib/' + lib, filename) - installed)
+
+
+def notices(usr):
+    folder = assets / 'licenses'
+    folder.mkdir(exist_ok=True)
+    for item in sorted((usr / 'share/doc').glob('*/copyright*')):
+        shutil.copyfile(item, folder / f'{item.parent.name}-{item.name}.txt')
+    shutil.copyfile(usr / 'etc/tls/cert.pem', assets / 'ca.pem')
+    shutil.copyfile(lock, assets / 'android-tools.json')
 
 
 for arch, abi in [('aarch64', 'arm64-v8a'), ('x86_64', 'x86_64')]:
-    dest = Path('dist/jniLibs') / abi
     with tempfile.TemporaryDirectory() as temporary:
-        work = Path(temporary)
         for name, digest in hashes.items():
-            if not name.endswith(f'_{arch}.deb'):
-                continue
-            print('Preparing', name, flush=True)
-            deb = work / 'package.deb'
-            subprocess.run(['curl', '-fsSL', '--max-time', '90', '--retry', '3', base + name,
-                            '--output', str(deb)], check=True)
-            if hashlib.sha256(deb.read_bytes()).hexdigest() != digest:
-                raise ValueError(f'Unexpected archive content for {name}')
-            subprocess.run(['dpkg-deb', '-x', str(deb), str(work)], check=True)
-        usr = work / 'data/data/com.termux/files/usr'
-        core = dest / 'libbbcore.so'
-        exe = dest / 'libbusybox.so'
-        shutil.copyfile(usr / 'bin/busybox', exe)
-        shutil.copyfile(usr / 'lib/libbusybox.so.1.38.0', core)
-        patch(core, '--set-soname', core.name)
-        patch(exe, '--replace-needed', 'libbusybox.so.1.38.0', core.name)
-        for dependency in ['libandroid-selinux.so', 'libpcre2-8.so']:
-            shutil.copyfile(usr / 'lib' / dependency, dest / dependency)
-        for file in [exe, core, dest / 'libandroid-selinux.so', dest / 'libpcre2-8.so']:
-            patch(file, '--remove-rpath')
-            file.chmod(0o755)
-        shutil.copyfile(usr / 'share/doc/pcre2/copyright', assets / 'pcre2.LICENSE')
-shutil.copyfile('scripts/termux-assets.json', assets / 'android-tools.json')
-shutil.copyfile('/usr/share/common-licenses/GPL-2', assets / 'GPL-2')
+            if name.endswith((f'_{arch}.deb', '_all.deb')):
+                subprocess.run(['dpkg-deb', '-x', obtain(name, digest), temporary], check=True)
+        prefix = Path(temporary) / 'data/data/com.termux/files/usr'
+        install(prefix, Path('dist/jniLibs') / abi)
+        if arch == 'aarch64':
+            notices(prefix)

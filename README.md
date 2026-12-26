@@ -16,7 +16,7 @@ CordiHost 是独立开发的 Android 图形 Linux 宿主。手机端负责权限
 | --- | --- | --- |
 | 条件 | Android 15+、ARM64 内核、允许自定义非保护虚拟机、Shizuku v13+ | Android 9+、ARM64 或 x86_64、较新的 Android System WebView |
 | 系统 | Debian 13、独立 Linux 内核、可写 ext4 | 共享 Android 内核，应用 UID 下运行 Android 版 BusyBox 与原生 PTY |
-| 终端 | Bash、Git、Python 3、APT | ash、vi、awk、sed、tar 等常用工具，工具加载失败后改用系统 Shell，也可打开已安装的 Termux 和 Termux:X11 |
+| 终端 | Bash、Git、Python 3、APT | ash、Git、curl、ripgrep、vi、awk、tar 等工具，BusyBox 加载失败时改用系统 Shell，也可打开已安装的 Termux 和 Termux:X11 |
 | 桌面 | 按需启动 Xvfb、IceWM、XTerm，1024 × 640，软件渲染 | 内置终端不提供图形服务器 |
 | 存储 | 4 GiB 稀疏磁盘，首次启动建议至少留出 2 GiB 可用空间 | 应用私有 HOME，卸载即删除 |
 | 权限 | 通过经用户授权的 Shizuku UserService 调用系统 vm | 无需 Shizuku、Root 或 ADB |
@@ -28,7 +28,7 @@ CordiHost 是独立开发的 Android 图形 Linux 宿主。手机端负责权限
 - AIDL 只接受固定的探测、启动、停止、磁盘查询与删除操作。配置文件和可执行路径由服务生成。只读取 APK 内的已校验镜像。终端输入发往来宾串口或本机 PTY，不能用来操作 Shizuku Shell。来宾用户为 `cordi`，允许在虚拟机内使用 `sudo`。
 - Debian 是非保护虚拟机。磁盘位于 `/data/local/tmp/cordihost-<应用UID>-<随机实例ID>/`，目录权限为 0700。有同等调试权限的工具仍可访问，系统清理临时目录也可能删除它。重要资料应另行备份。卸载应用不会自动删除此目录，卸载或更换签名前请先在设置中清理。不同 CI 调试签名可能无法覆盖安装。
 - 在「环境设置」中可选择允许 Debian 通过手机网络访问公网域名的 TCP 443 端口。默认关闭，只在会话内生效。来宾有环回地址上的 HTTP CONNECT 代理，手机端按解析结果限制目的地址。APT 已配置代理，其他软件需要支持 `HTTPS_PROXY`。不提供通用网卡、局域网访问、入站端口、UDP 或完整 DNS。手机端不终止 TLS。
-- 本机兼容环境直接运行 APK 随附的原生工具，不依赖 PRoot。它没有 Debian 的 glibc 和 apt，也不兼容整个 Termux 软件仓库。只运行可信命令，程序可以读写本应用自己的数据。
+- 本机兼容环境直接运行 APK 随附的原生工具，不依赖 PRoot。Git 提供内置命令和 HTTPS 传输，未附带 SSH、Perl 与外部 Git 脚本。它没有 Debian 的 glibc 和 apt，也不兼容整个 Termux 软件仓库。只运行可信命令，程序可使用手机网络并读写本应用自己的数据。设置里的 HTTPS 开关只影响 Debian。
 - 会话使用前台服务，在应用被强制停止、系统回收或 Shizuku 意外退出时仍可能中断。图形模式以按需 JPEG 帧传输，适合图形工具和轻量桌面，不支持 GPU 直通。
 
 ## 开发与验证
@@ -38,7 +38,7 @@ CordiHost 是独立开发的 Android 图形 Linux 宿主。手机端负责权限
 - [guest](guest) 在 ARM64 临时容器中通过 Debian 签名仓库构建系统。QEMU 使用与 Android 相同的内核、initramfs、启动参数和 virtio-console，检查架构、PTY、尺寸变更、桌面键鼠和关机。已验收的镜像按来宾源码哈希缓存。
 - [app](app/src/main) 用 Kotlin、Compose、AIDL 和离线 xterm.js 构建。APK 中的 `.chz` 是 gzip 数据，专用扩展名避免 Android 构建工具自动展开。CI 检查归档中的真实文件和哈希。首启动流式解压并校验 SHA-256，跳过零块分配，完成后才替换目标文件。
 - [native/pty.c](native/pty.c) 通过 NDK 编译为独立进程。兼容终端与 AVF 使用独立输入通道。旧会话的输入、命令行和图形内容不写入诊断日志。
-- [设备验收](app/src/androidTest) 在一次性 Android 模拟器中验证本机终端。联合测试仅在测试包中将 VM 控制端替换为 QEMU，覆盖 Android 与真实 ARM64 Debian 之间的控制台协议。**这项测试不能证明某台手机的 AVF、SELinux 或厂商策略允许创建虚拟机。**
+- [设备验收](app/src/androidTest) 在一次性 Android 模拟器中检查终端文字渲染、应用 UID、会话重建、本机 Git 操作、启动失败降级和稀疏盘解压与复用。联合测试仅在测试包中将 VM 控制端替换为 QEMU，覆盖 Android 与真实 ARM64 Debian 之间的控制台协议。**这项测试不能证明某台手机的 AVF、SELinux 或厂商策略允许创建虚拟机。**
 
 ## 参考资料
 

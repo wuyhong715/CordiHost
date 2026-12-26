@@ -7,10 +7,13 @@ import zipfile
 
 with zipfile.ZipFile(sys.argv[1]) as apk:
     names = set(apk.namelist())
-    for name in ['index.html', 'xterm.js', 'xterm.css', 'addon-fit.js', 'console.js']:
+    for name in ['index.html', 'xterm.js', 'xterm.css', 'addon-fit.js', 'console.js',
+                 'ca.pem', 'android-tools.json', 'licenses/git-copyright.txt']:
         assert 'assets/terminal/' + name in names, name
     for abi in ['arm64-v8a', 'x86_64']:
-        for exe in ['libcordipty.so', 'libbusybox.so', 'libbbcore.so', 'libandroid-selinux.so', 'libpcre2-8.so']:
+        for exe in ['libcordipty.so', 'libbusybox.so', 'libbbcore.so', 'libandroid-selinux.so',
+                    'libpcre2-8.so', 'libcordigit.so', 'libcordigitremote.so', 'libcordirg.so',
+                    'libcordicurl.so', 'libcurl.so', 'libcordicrypto.so', 'libcordissl.so']:
             assert f'lib/{abi}/{exe}' in names
     for name in ['manifest.json', 'root.img.chz', 'kernel.chz', 'initrd.chz']:
         path = 'assets/guest/' + name

@@ -8,6 +8,7 @@ import io.github.cordihost.avf.IVirtualMachineHost
 import java.io.Closeable
 import java.io.File
 import java.io.OutputStream
+import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -114,12 +115,36 @@ class LocalSession(context: Context) : Session(false) {
         val busybox = "ash" in available
         shellName = if (busybox) "BusyBox" else "Android Shell"
         val executable = if (busybox) toolbox.path else "/system/bin/sh"
-        for (name in APPLETS.split(' ')) {
-            if (!busybox || name != "busybox" && name !in available) continue
+        fun linkTool(name: String, target: File) {
+            if (!target.canExecute()) return
             val link = File(bin, name)
-            if (runCatching { Os.readlink(link.path) }.getOrNull() == toolbox.path) continue
-            if (java.nio.file.Files.isSymbolicLink(link.toPath())) java.nio.file.Files.delete(link.toPath())
-            if (!link.exists()) Os.symlink(toolbox.path, link.path)
+            if (runCatching { Os.readlink(link.path) }.getOrNull() == target.path) return
+            if (Files.isSymbolicLink(link.toPath())) Files.delete(link.toPath())
+            if (!link.exists()) Os.symlink(target.path, link.path)
+        }
+        if (busybox) {
+            for (name in APPLETS.split(' ')) {
+                if (name == "busybox" || name in available) linkTool(name, toolbox)
+            }
+        }
+        for (name in listOf("git", "git-upload-pack", "git-receive-pack", "git-upload-archive")) {
+            linkTool(name, File(native, "libcordigit.so"))
+        }
+        linkTool("git-remote-https", File(native, "libcordigitremote.so"))
+        linkTool("curl", File(native, "libcordicurl.so"))
+        linkTool("rg", File(native, "libcordirg.so"))
+        val templates = File(prefix, "share/git-core/templates").apply { mkdirs() }
+        // The upstream paths belong to Termux. Use the APK's CA bundle and
+        // our own exec directory without reading another app's files.
+        val ca = File(context.filesDir, "terminal-ca.pem")
+        val temporary = File.createTempFile("ca-", ".pem", context.filesDir)
+        try {
+            context.assets.open("terminal/ca.pem").use { input ->
+                temporary.outputStream().use { input.copyTo(it) }
+            }
+            Os.rename(temporary.path, ca.path)
+        } finally {
+            temporary.delete()
         }
         val builder = ProcessBuilder(pty.path, executable).directory(home).redirectErrorStream(true)
         builder.environment().apply {
@@ -127,9 +152,14 @@ class LocalSession(context: Context) : Session(false) {
             put("HOME", home.path)
             put("PREFIX", prefix.path)
             put("USER", "cordi")
-            val paths = if (busybox) "${bin.path}:/system/bin" else "/system/bin"
-            put("PATH", "${home.path}/bin:$paths")
-            if (busybox) put("LD_LIBRARY_PATH", native.path)
+            put("PATH", "${home.path}/bin:${bin.path}:/system/bin")
+            put("LD_LIBRARY_PATH", native.path)
+            put("GIT_EXEC_PATH", bin.path)
+            put("GIT_TEMPLATE_DIR", templates.path)
+            put("GIT_CONFIG_NOSYSTEM", "1")
+            put("GIT_SSL_CAINFO", ca.path)
+            put("CURL_CA_BUNDLE", ca.path)
+            put("SSL_CERT_FILE", ca.path)
             put("TERM", "xterm-256color")
             put("TMPDIR", context.cacheDir.path)
             put("LANG", "C.UTF-8")
