@@ -2,7 +2,6 @@ package io.github.cordihost.ui
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -25,6 +24,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.cordihost.host.*
 
@@ -437,7 +437,7 @@ private fun Details(
 
 private fun Context.openShizukuWebsite() {
     runCatching {
-        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/zh-hans/download/")))
+        startActivity(Intent(Intent.ACTION_VIEW, "https://shizuku.rikka.app/zh-hans/download/".toUri()))
     }.onFailure { Toast.makeText(this, "请用浏览器访问 shizuku.rikka.app", Toast.LENGTH_LONG).show() }
 }
 

@@ -85,7 +85,7 @@ class Desktop:
             raise RuntimeError('X server did not start')
         self.root = self.display.screen().root
         self.spawn('icewm')
-        self.spawn('xsetroot', '-solid', '#162e38')
+        self.spawn('icewmbg', '--image=/home/cordi/.icewm/themes/Cordi/wall.png')
         self.spawn('xterm', '-geometry', '76x23+78+58', '-fa', 'DejaVu Sans Mono', '-fs', '13',
                    '-fg', '#e7faf4', '-bg', '#10202a', '-title', 'CordiHost  /  Debian')
         self.last = None

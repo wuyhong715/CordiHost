@@ -1,4 +1,7 @@
-Look=nice
+Look=pixmap
+RolloverButtonsSupported=1
+TitleButtonsSupported="xim"
+DesktopBackgroundImage="wall.png"
 TitleBarHeight=31
 TitleButtonsRight="xmi"
 TitleButtonsLeft=""

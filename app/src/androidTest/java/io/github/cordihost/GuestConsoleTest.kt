@@ -3,34 +3,41 @@ package io.github.cordihost
 import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
-import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.cordihost.avf.IVirtualMachineHost
 import io.github.cordihost.avf.VmAccess
 import io.github.cordihost.host.*
-import io.github.cordihost.ui.CordiHost
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.ExternalResource
 
 /** Only the VM control binder is substituted. The ARM guest and UI are real.
  *  Does not assert platform AVF or Shizuku compatibility. */
 class GuestConsoleTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val test = InstrumentationRegistry.getInstrumentation()
     private val context get() = test.targetContext
+    private val application get() = context.applicationContext as DeviceTestApplication
+
+    @get:Rule(order = 0) val installGuest: ExternalResource = object : ExternalResource() {
+        override fun before() = test.runOnMainSync {
+            application.guest = HostController(context, machine = "aarch64") { _, update, _ -> QemuAccess(update) }
+        }
+
+        override fun after() = test.runOnMainSync { application.guest = null }
+    }
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<MainActivity>()
 
     @Test
     fun androidDrivesDebianOverTheGuestConsole() {
-        val host = HostController(context, machine = "aarch64") { _, update, _ -> QemuAccess(update) }
-        compose.setContent { CordiHost(host) }
+        val host = checkNotNull(application.guest)
         try {
             compose.runOnUiThread {
-                host.visible(true)
                 host.preference(Preference.AVF)
                 host.https(true)
             }
@@ -46,6 +53,17 @@ class GuestConsoleTest {
             assertOutput(host, "printf 'client %s %s\\n' \"$(id -un)\" \"$(uname -m)\"", "client cordi aarch64")
             assertOutput(host, "curl -fsSI --max-time 35 https://deb.debian.org/debian/ >/dev/null && echo TLS-''PASS", "TLS-PASS")
             assertOutput(host, "echo persisted > ~/cordihost-test && echo DISK-''OK", "DISK-OK")
+            val rendered = AtomicReference("false")
+            val root = compose.activity.window.decorView
+            compose.waitUntil(20000) {
+                compose.runOnUiThread {
+                    webView(root)?.evaluateJavascript(
+                        "root.clientHeight > 100 && document.body.innerText.includes('DISK-OK')",
+                        rendered::set
+                    )
+                }
+                rendered.get() == "true"
+            }
             screenshot("linux.png")
             compose.onNodeWithContentDescription("图形桌面").performClick()
             compose.waitUntil(60000) { host.desktop.value != null || host.state.value.desktopError != null }
@@ -65,7 +83,6 @@ class GuestConsoleTest {
                 host.stop()
                 host.https(false)
                 host.preference(Preference.AUTO)
-                host.visible(false)
             }
         }
     }

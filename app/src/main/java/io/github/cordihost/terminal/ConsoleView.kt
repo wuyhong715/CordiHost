@@ -3,6 +3,7 @@ package io.github.cordihost.terminal
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
+import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -24,6 +25,7 @@ class ConsoleView(context: Context, private val host: HostController) : WebView(
     private var writing = false
 
     init {
+        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         setBackgroundColor(Color.rgb(12, 17, 20))
         settings.apply {
             allowFileAccess = false

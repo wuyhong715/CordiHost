@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.SystemClock
 import android.system.Os
+import androidx.core.content.edit
 import io.github.cordihost.avf.IVirtualMachineHost
 import io.github.cordihost.avf.ShizukuAccess
 import io.github.cordihost.avf.VmAccess
@@ -39,7 +40,7 @@ class HostController(
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private val prefs = context.getSharedPreferences("host", Context.MODE_PRIVATE)
     private val instance = prefs.getString("diskId", null) ?: UUID.randomUUID().toString().replace("-", "")
-        .also { prefs.edit().putString("diskId", it).apply() }
+        .also { prefs.edit { putString("diskId", it) } }
     private val current = MutableStateFlow(
         HostState(
             https = prefs.getBoolean("https", false),
@@ -143,6 +144,7 @@ class HostController(
                 val detail = answer.substringAfter('\n', "")
                 val result = when (val code = answer.substringBefore('\n')) {
                     "MISSING" -> Probe(Capability.NO_TOOL)
+                    "NO_KVM" -> Probe(Capability.NO_VM, "未发现 /dev/kvm")
                     "DENIED" -> Probe(Capability.PERMISSION, detail)
                     "TIMEOUT" -> Probe(Capability.UNAVAILABLE, "vm info 超时")
                     else -> RuntimePolicy.parseVmInfo(code.toIntOrNull() ?: -1, detail)
@@ -160,19 +162,19 @@ class HostController(
 
     fun preference(mode: Preference) {
         if (current.value.busy) return
-        prefs.edit().putString("mode", mode.name).apply()
+        prefs.edit { putString("mode", mode.name) }
         current.update { it.copy(preference = mode, error = null, phase = Phase.IDLE, fallback = null) }
     }
 
     fun memory(value: Int) {
         if (current.value.busy || value !in RuntimePolicy.memoryChoices) return
-        prefs.edit().putInt("memory", value).apply()
+        prefs.edit { putInt("memory", value) }
         current.update { it.copy(memory = value) }
     }
 
     fun https(enabled: Boolean) {
         if (current.value.busy) return
-        prefs.edit().putBoolean("https", enabled).apply()
+        prefs.edit { putBoolean("https", enabled) }
         current.update { it.copy(https = enabled) }
     }
 

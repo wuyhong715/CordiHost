@@ -16,8 +16,19 @@ const send = (type, data) => CordiConsole.postMessage(JSON.stringify({type, data
 term.onData(data => send('input', data));
 term.onResize(({cols, rows}) => send('size', [cols, rows]));
 const resize = () => {
-    if (root.clientWidth > 32 && root.clientHeight > 48) fit.fit();
+    // Some Android WebViews initially resolve percentage heights against a
+    // zero-height document. Use the viewport, including IME/rotation changes.
+    const h = Math.floor(window.innerHeight);
+    if (h < 48 || window.innerWidth < 32) return;
+    const px = h + 'px';
+    for (const element of [document.documentElement, document.body, root]) {
+        if (element.style.height !== px) element.style.height = px;
+    }
+    fit.fit();
+    term.refresh(0, term.rows - 1);
 };
+window.addEventListener('resize', resize);
+window.visualViewport?.addEventListener('resize', resize);
 new ResizeObserver(resize).observe(root);
 resize();
 send('size', [term.cols, term.rows]);

@@ -11,8 +11,8 @@ import android.os.IBinder
 import io.github.cordihost.MainActivity
 import io.github.cordihost.R
 
-class HostApplication : Application() {
-    val controller by lazy { HostController(this) }
+open class HostApplication : Application() {
+    open val controller by lazy { HostController(this) }
 }
 
 /** Keep a user-started session alive when switching apps. Never restart it at boot. */

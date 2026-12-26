@@ -24,10 +24,11 @@ for _ in $(seq 1 180); do
 done
 test -S "$RUNNER_TEMP/cordi-guest/console.sock"
 adb reverse tcp:14765 "localfilesystem:$RUNNER_TEMP/cordi-guest/console.sock"
-adb shell am instrument -w -r io.github.cordihost.test/androidx.test.runner.AndroidJUnitRunner | tee evidence/device.txt
+adb shell am instrument -w -r io.github.cordihost.test/io.github.cordihost.HostTestRunner | tee evidence/device.txt
 grep -Eq 'OK \([1-9][0-9]* tests?\)' evidence/device.txt
 # Verify that stopping the Android session actually powered the kernel off
 # and flushed the file to ext4, independently of terminal output.
+timeout 60 tail --pid="$guest_pid" -f /dev/null
 wait "$guest_pid"
 guest_pid=''
 image="$RUNNER_TEMP/cordi-guest/root.img"

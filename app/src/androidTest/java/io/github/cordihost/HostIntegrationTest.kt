@@ -2,9 +2,6 @@ package io.github.cordihost
 
 import android.app.Application
 import android.os.Process
-import android.view.View
-import android.view.ViewGroup
-import android.webkit.WebView
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -23,16 +20,6 @@ class HostIntegrationTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val host get() = (context.applicationContext as HostApplication).controller
 
-    private fun webView(view: View): WebView? {
-        if (view is WebView) return view
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                webView(view.getChildAt(i))?.let { return it }
-            }
-        }
-        return null
-    }
-
     private fun screenshot(name: String) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         compose.waitForIdle()
@@ -46,7 +33,7 @@ class HostIntegrationTest {
     @Test
     fun missingShizukuStillGivesAnInteractiveAppUidPty() {
         compose.waitUntil(15000) { host.state.value.access == Access.MISSING }
-        compose.onNodeWithText("打开终端").assertIsDisplayed()
+        compose.onNodeWithText("打开终端").performScrollTo().assertIsDisplayed()
         screenshot("home.png")
         compose.onNodeWithText("打开终端").performClick()
         compose.waitUntil(20000) { host.state.value.phase in setOf(Phase.ACTIVE, Phase.FAILED) }
@@ -82,7 +69,7 @@ class HostIntegrationTest {
         compose.waitUntil(12000) {
             compose.runOnUiThread {
                 webView(root)?.evaluateJavascript(
-                    "Array.from({length:term.buffer.active.length},(_,i)=>term.buffer.active.getLine(i).translateToString()).join('').includes('READY-PTY')",
+                    "root.clientHeight > 100 && document.body.innerText.includes('READY-PTY')",
                     output::set
                 )
             }

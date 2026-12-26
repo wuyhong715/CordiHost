@@ -134,7 +134,7 @@ class LocalSession(context: Context) : Session(false) {
             put("TMPDIR", context.cacheDir.path)
             put("LANG", "C.UTF-8")
             put("SHELL", if (busybox) File(bin, "ash").path else "/system/bin/sh")
-            put("PS1", "cordi · \\w $ ")
+            put("PS1", "cordi $ ")
             put("ANDROID_ROOT", "/system")
             put("ANDROID_DATA", "/data")
         }

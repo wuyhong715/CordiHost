@@ -37,6 +37,13 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
             }
             if (missing.isNotEmpty()) return "DENIED\n${missing.joinToString()}"
         }
+        // Some devices include the AVF binaries even when the kernel has no KVM.
+        // Avoid starting virtmgr there. A permission error is inconclusive.
+        try {
+            Os.stat("/dev/kvm")
+        } catch (e: android.system.ErrnoException) {
+            if (e.errno == OsConstants.ENOENT) return "NO_KVM"
+        }
         val child = ProcessBuilder(VM, "info").redirectErrorStream(true).start()
         try {
             val result = StringBuilder()

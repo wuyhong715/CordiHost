@@ -12,8 +12,12 @@ import java.util.zip.GZIPInputStream
  * Only the UserService touches this non-protected disk. The user can inspect
  * the directory via their own ADB shell. Never put Android credentials here.
  */
-internal class GuestStore(private val context: Context, instance: String) {
-    private val root = File("/data/local/tmp", GuestImage.folder(context.applicationInfo.uid, instance))
+internal class GuestStore(
+    private val context: Context,
+    instance: String,
+    parent: File = File("/data/local/tmp")
+) {
+    private val root = File(parent, GuestImage.folder(context.applicationInfo.uid, instance))
     private val generated = GuestImage.names + listOf("vm.json", "install.part", "boot.version")
 
     private fun validateDirectory() {

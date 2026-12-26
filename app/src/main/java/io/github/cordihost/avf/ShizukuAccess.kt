@@ -6,6 +6,7 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.SystemClock
+import androidx.core.content.edit
 import io.github.cordihost.host.Access
 import io.github.cordihost.host.RuntimePolicy
 import kotlinx.coroutines.CompletableDeferred
@@ -98,7 +99,7 @@ class ShizukuAccess(
                     refresh()
                 }
                 Access.DENIED, Access.NEEDS_CONSENT -> {
-                    prefs.edit().putBoolean("asked", true).apply()
+                    prefs.edit { putBoolean("asked", true) }
                     requestedAt = SystemClock.elapsedRealtime()
                     onChange(Access.REQUESTING)
                     Shizuku.requestPermission(REQUEST)
