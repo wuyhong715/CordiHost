@@ -30,7 +30,7 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
                  'ca.pem', 'android-tools.json', 'licenses/git-copyright.txt']:
         assert 'assets/terminal/' + name in names, name
     for abi, machine in [('arm64-v8a', 183), ('x86_64', 62)]:
-        for exe in ['libcordipty.so', 'libbusybox.so', 'libbbcore.so', 'libandroid-selinux.so',
+        for exe in ['libcordipty.so', 'libcordicli.so', 'libbusybox.so', 'libbbcore.so', 'libandroid-selinux.so',
                     'libpcre2-8.so', 'libcordigit.so', 'libcordigitremote.so', 'libcordirg.so',
                     'libcordicurl.so', 'libcurl.so', 'libcordicrypto.so', 'libcordissl.so']:
             assert f'lib/{abi}/{exe}' in names

@@ -1,0 +1,21 @@
+#!/bin/sh
+# This interface and its routes live only inside the guest, never on Android.
+set -eu
+modprobe tun || test -c /dev/net/tun
+if ! test -c /dev/net/tun; then
+    mkdir -p /dev/net
+    mknod /dev/net/tun c 10 200
+fi
+/usr/local/sbin/hev-socks5-tunnel /etc/cordi-network.yml </dev/null >/run/cordi-net.log 2>&1 &
+pid=$!
+i=0
+until ip link show dev cordi0 >/dev/null 2>&1; do
+    i=$((i+1))
+    test "$i" -lt 100 && kill -0 "$pid" || exit 1
+    sleep 0.1
+done
+ip link set dev cordi0 up
+ip route replace default dev cordi0
+ip -6 route replace default dev cordi0 || true
+printf 'nameserver 198.18.0.2\noptions timeout:4 attempts:3\n' > /etc/resolv.conf
+touch /run/cordi-public

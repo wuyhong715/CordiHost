@@ -18,6 +18,10 @@ for pair in aarch64:arm64-v8a x86_64:x86_64; do
         -fPIE -pie -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
         -Wl,-z,relro,-z,now,-z,max-page-size=16384 -s native/pty.c \
         -o "dist/jniLibs/${pair#*:}/libcordipty.so"
+    "$bin/${pair%:*}-linux-android28-clang" -std=c17 -O2 -Wall -Wextra -Werror \
+        -fPIE -pie -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+        -Wl,-z,relro,-z,now,-z,max-page-size=16384 -s guest/cli/cordi.c \
+        -o "dist/jniLibs/${pair#*:}/libcordicli.so"
 done
 
 python3 scripts/android-tools.py

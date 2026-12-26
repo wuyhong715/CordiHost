@@ -18,7 +18,7 @@ import tty
 
 PREFIX = b'CH1 '
 WIDTH, HEIGHT = 1024, 640
-MAX_LINE = 16384
+MAX_LINE = 128 * 1024
 WRITE_LOCK = threading.Lock()
 
 # Python -I intentionally ignores user-controlled module paths.
@@ -31,6 +31,7 @@ def bundled(name):
 
 network = bundled('cordi_network')
 exchange = bundled('cordi_exchange')
+agents = bundled('cordi_agent')
 
 
 def write_all(fd, data):
@@ -51,12 +52,13 @@ def configure_session():
     os.setuid(user.pw_uid)
     os.environ.clear()
     os.environ.update(
-        HTTPS_PROXY='http://127.0.0.1:3128', https_proxy='http://127.0.0.1:3128',
         NO_PROXY='127.0.0.1,localhost,::1', no_proxy='127.0.0.1,localhost,::1',
         HOME=user.pw_dir, SHELL=user.pw_shell, USER=user.pw_name, LOGNAME=user.pw_name,
         PATH='/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin',
         LANG='C.UTF-8', TERM='xterm-256color', DISPLAY=':0', XDG_RUNTIME_DIR='/run/user/1000',
     )
+    if not os.path.exists('/run/cordi-public'):
+        os.environ.update(HTTPS_PROXY='http://127.0.0.1:3128', https_proxy='http://127.0.0.1:3128')
     os.chdir(user.pw_dir)
 
 
@@ -168,9 +170,13 @@ def session(serial):
 
     proxy = network.Network(emit)
     share = exchange.Share('/home/cordi/Share')
+    agent = agents.Agent(emit)
+    agent.start()
     buf = bytearray()
-    reply(serial, b'CAPS', b'share-v1')
+    reply(serial, b'CAPS', b'share-v1 share-v2 public-v1 preview-v1 agent-v1 grow-v1')
     reply(serial, b'HELLO', b'debian-13 arm64 v1')
+    if os.path.exists('/run/cordi-resize-failed'):
+        reply(serial, b'WARNING', 'ext4 自动扩容失败，请检查 /run/cordi-resize.log'.encode())
     try:
         while True:
             ready, _, _ = select.select([serial, master], [], [], 1)
@@ -206,12 +212,19 @@ def session(serial):
                         reply(serial, b'JPEG', desktop.frame(payload == b'force'))
                     elif kind == b'X':
                         desktop.input(payload)
-                    elif kind == b'NETWORK' and payload == b'1':
-                        proxy.start()
-                        reply(serial, b'NETREADY')
-                    elif kind in (b'NETACK', b'NETOK', b'NETRX', b'NETDONE'):
+                    elif kind == b'NETWORK' and payload in (b'1', b'public'):
+                        public = payload == b'public' and os.path.exists('/run/cordi-public')
+                        try:
+                            proxy.start(public)
+                            reply(serial, b'NETREADY', b'public' if public else b'https')
+                        except OSError:
+                            reply(serial, b'WARNING', '来宾网络服务启动失败'.encode())
+                    elif kind in (b'NETACK', b'NETOK', b'NETRX', b'NETFIN', b'NETDONE', b'UDPRX', b'PORTOPEN'):
                         proxy.handle(kind, payload)
-                    elif kind in (b'FLIST', b'FGET', b'FNEXT', b'FPUT', b'FWRITE', b'FSAVE', b'FCANCEL'):
+                    elif kind == b'AREPLY':
+                        agent.answer(payload)
+                    elif kind in (b'FLIST', b'FPAGE', b'FMKDIR', b'FREAD', b'FHASH',
+                                  b'FGET', b'FNEXT', b'FPUT', b'FWRITE', b'FSAVE', b'FCANCEL'):
                         share.receive(kind, payload, emit)
                     elif kind == b'STOP':
                         return
@@ -220,6 +233,7 @@ def session(serial):
             if len(buf) > MAX_LINE:
                 buf.clear()
     finally:
+        agent.close()
         proxy.close()
         share.close()
         desktop.close()

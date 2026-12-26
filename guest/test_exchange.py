@@ -1,9 +1,9 @@
+import hashlib
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
 
 from files import exchange
 
@@ -50,7 +50,7 @@ class TransferTest(unittest.TestCase):
         self.assertEqual((self.path / 'pending').read_bytes(), b'original')
 
     def test_invalid_names_and_non_regular_files(self):
-        for name in [b'', b'.', b'..', b'/file', b'a/b', b'\\', b'\x00', b'\n', b'\xff', b'y' * 161]:
+        for name in [b'', b'.', b'..', b'/file', b'a/b', b'\\', b'\x00', b'\n', b'\xff', b'y' * 256]:
             self.send('FPUT', name, error=True)
         (self.path / 'link').symlink_to(self.path)
         os.mkfifo(self.path / 'pipe')
@@ -58,11 +58,42 @@ class TransferTest(unittest.TestCase):
             self.send('FGET', name, error=True)
         self.assertEqual(json.loads(self.send('FLIST')), [])
 
-    def test_limit_drops_partial_file(self):
-        with patch.object(exchange, 'MAX_BYTES', 4):
-            self.send('FPUT', b'large')
-            self.send('FWRITE', b'12345', error=True)
-            self.assertFalse(list(self.path.iterdir()))
+    def test_integrity_failure_drops_partial_file(self):
+        self.send('FPUT', b'large')
+        self.send('FWRITE', b'12345')
+        self.send('FSAVE', bytes(32), error=True)
+        self.assertFalse(list(self.path.iterdir()))
+
+    def test_stream_over_32_mib_and_verify_digest(self):
+        block = bytes(range(256)) * 256
+        self.send('FPUT', b'project.tar')
+        sha = hashlib.sha256()
+        for _ in range(513):
+            sha.update(block)
+            self.send('FWRITE', block)
+        self.send('FSAVE', sha.digest())
+        self.send('FGET', b'project.tar')
+        for _ in range(513):
+            self.assertEqual(self.send('FREAD'), block)
+        self.assertEqual(self.send('FHASH'), sha.digest())
+
+    def test_traverse_by_directory_descriptors_and_paginate(self):
+        self.send('FMKDIR', '代码'.encode())
+        self.send('FMKDIR', '代码/src'.encode())
+        (self.path / '代码' / 'link').symlink_to(self.path.parent)
+        for path in ['/代码', '代码/../hello', '代码/link/hello', '代码//x', '代码/./x']:
+            self.send('FPUT', path.encode(), error=True)
+        for i in range(81):
+            (self.path / '代码' / f'a{i:02}').touch()
+        def page(after):
+            return json.loads(self.send('FPAGE', json.dumps(['代码', after]).encode()))
+        first = page('')
+        self.assertEqual(len(first), 64)
+        second = page(first[-1][0])
+        self.assertEqual(len(second), 18)
+        self.assertEqual(second[-1], ['src', -1])
+        self.assertNotIn('link', [x[0] for x in first + second])
+        self.send('FPAGE', b'[17, ""]', error=True)
 
 
 if __name__ == '__main__':

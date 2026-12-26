@@ -1,0 +1,17 @@
+tunnel:
+  name: cordi0
+  mtu: 1500
+  ipv4: 198.18.0.1
+  ipv6: 'fd00:c0d1::1'
+  icmp: 'off'
+socks5:
+  address: 127.0.0.1
+  port: 1080
+  udp: 'udp'
+  pipeline: false
+misc:
+  log-level: warn
+  connect-timeout: 25000
+  tcp-read-write-timeout: 1800000
+  udp-read-write-timeout: 60000
+  max-session-count: 128

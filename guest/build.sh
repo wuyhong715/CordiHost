@@ -8,10 +8,11 @@ out=/out/guest
 mkdir -p "$out"
 apt-get -o Acquire::Retries=3 update
 apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    mmdebstrap e2fsprogs ca-certificates python3 file initramfs-tools-core gzip
+    mmdebstrap e2fsprogs ca-certificates python3 file initramfs-tools-core gzip curl gcc libc6-dev
 packages=(
     linux-image-arm64 initramfs-tools busybox-static kmod e2fsprogs
-    bash ca-certificates sudo tini procps iproute2 less nano curl git
+    bash ca-certificates sudo tini procps iproute2 less nano curl git openssh-client rsync tmux
+    python3-venv unzip build-essential pkg-config
     python3 python3-pil python3-xlib xvfb x11-xserver-utils xterm icewm
     xfonts-base fonts-dejavu-core fonts-wqy-microhei x11-apps
 )
@@ -27,6 +28,17 @@ mmdebstrap --mode=root --variant=minbase --aptopt='Acquire::Retries "3"' \
 # the root disk by label even if AVF adds a block device before our disk.
 kver=$(basename "$root"/lib/modules/*)
 mkdir -p "$root/usr/local/lib"
+cc -std=c17 -O2 -Wall -Wextra -Werror -fPIE -pie -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+    -Wl,-z,relro,-z,now -s /src/cli/cordi.c -o "$root/usr/local/bin/cordi"
+cp /src/files/agent.py "$root/usr/local/lib/cordi_agent.py"
+cp /src/files/cordi-network.yml "$root/etc/"
+cp /src/files/cordi-net "$root/usr/local/sbin/"
+curl --fail --location --retry 4 --proto '=https' --proto-redir '=https' \
+    https://github.com/heiher/hev-socks5-tunnel/releases/download/2.21.0/hev-socks5-tunnel-linux-arm64 \
+    -o /tmp/hev
+echo '06d08f6f9f14a7531b929a80db46e7157c7fbf71ea633bee7c6e2592b0af69ca  /tmp/hev' | sha256sum -c -
+install -m 755 /tmp/hev "$root/usr/local/sbin/hev-socks5-tunnel"
+install -D -m 644 /src/hev-socks5-tunnel.LICENSE "$root/usr/share/doc/hev-socks5-tunnel/copyright"
 cp /src/files/network.py "$root/usr/local/lib/cordi_network.py"
 cp /src/files/exchange.py "$root/usr/local/lib/cordi_exchange.py"
 mkdir -m 700 "$root/etc/skel/Share"

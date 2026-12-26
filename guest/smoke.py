@@ -4,6 +4,7 @@ import base64
 import os
 from pathlib import Path
 import select
+import struct
 import subprocess
 import sys
 import time
@@ -14,11 +15,14 @@ from io import BytesIO
 out = Path(sys.argv[1]).resolve()
 bundle = out / 'guest'
 params = Path(__file__).with_name('boot-params.txt').read_text().strip()
+trial = out / 'trial.img'
+subprocess.run(['cp', '--sparse=always', '--reflink=auto', out / 'root.img', trial], check=True)
+os.truncate(trial, 16 * 1024**3)
 command = [
     'qemu-system-aarch64', '-machine', 'virt', '-cpu', 'max', '-m', '1536',
     '-nodefaults', '-display', 'none', '-no-reboot', '-snapshot',
     '-kernel', str(bundle / 'kernel'), '-initrd', str(bundle / 'initrd'),
-    '-append', params, '-drive', f'file={out}/root.img,if=none,format=raw,id=root',
+    '-append', params + ' cordihost.public=1', '-drive', f'file={trial},if=none,format=raw,id=root',
     '-device', 'virtio-blk-pci,drive=root', '-device', 'virtio-serial-pci',
     '-chardev', 'stdio,id=console,signal=off', '-device', 'virtconsole,chardev=console',
 ]
@@ -48,14 +52,24 @@ def receive(tag, timeout=120):
             continue
         kind, _, payload = bytes(line[4:]).partition(b' ')
         decoded = base64.b64decode(payload)
-        if kind == b'ERROR':
+        if kind in (b'ERROR', b'WARNING'):
             raise RuntimeError(decoded)
         if kind == tag:
             return decoded
 
 
+def expect_output(marker):
+    output = bytearray()
+    for _ in range(60):
+        output.extend(receive(b'OUT', 50))
+        if marker in output:
+            return
+    raise AssertionError(output[-600:])
+
+
 try:
-    assert receive(b'CAPS', 240) == b'share-v1'
+    caps = receive(b'CAPS', 240).split()
+    assert {b'share-v2', b'public-v1', b'preview-v1', b'agent-v1', b'grow-v1'}.issubset(caps)
     assert receive(b'HELLO') == b'debian-13 arm64 v1'
     send(b'SIZE', b'95 32')
     send(b'IN', b"printf 'guest=%s,%s,%s!\\n' \"$(id -un)\" \"$(uname -m)\" \"$(stty size)\"\r")
@@ -66,6 +80,28 @@ try:
             break
     assert b'guest=cordi,aarch64,32 95!' in output, output
     print('PTY, input, resize, user and architecture passed', flush=True)
+    send(b'IN', b"test $(df -B1 --output=size / | tail -1) -gt 13500000000 && echo EXPANDED-''EXT4\r")
+    expect_output(b'EXPANDED-EXT4')
+    print('Online ext4 expansion from 4 to 16 GiB passed', flush=True)
+    send(b'IN', b"cordi dirs\r")
+    request = receive(b'ACALL', 40)
+    assert request[4:] == b'Cdirs'
+    send(b'AREPLY', request[:4] + b'\0CLI-ROUNDTRIP')
+    expect_output(b'CLI-ROUNDTRIP')
+    print('Unix socket CLI to console passed', flush=True)
+    send(b'NETWORK', b'public')
+    assert receive(b'NETREADY') == b'public'
+    send(b'IN', b"python3 -c 'import socket; print(socket.gethostbyname(\"cordi.test\"))'\r")
+    query = receive(b'UDPTX', 60)
+    assert query[4:11] == bytes([1, 198, 18, 0, 2, 0, 53]), query[:40]
+    msg = query[11:]
+    question = msg[12:msg.index(b'\x00', 12)+5]
+    assert question == b'\x05cordi\x04test\x00\x00\x01\x00\x01', question
+    header = msg[:2] + struct.pack('!5H', 0x8180, 1, 1, 0, 0)
+    record = struct.pack('!HHHIH4B', 0xc00c, 1, 1, 60, 4, 203, 0, 113, 55)
+    send(b'UDPRX', query[:11] + header + question + record)
+    expect_output(b'203.0.113.55')
+    print('Guest gethostbyname through TUN and UDP to the console passed', flush=True)
     send(b'FRAME', b'force')
     receive(b'JPEG')
     send(b'IN', b"for i in {1..60}; do test -e /tmp/cordi-xterm-ready && break; sleep 1; done; test -e /tmp/cordi-xterm-ready && echo XTERM-''READY\r")
@@ -109,3 +145,4 @@ finally:
     if qemu.poll() is None:
         qemu.kill()
         qemu.wait()
+    trial.unlink(missing_ok=True)

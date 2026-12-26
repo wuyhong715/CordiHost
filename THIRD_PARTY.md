@@ -12,5 +12,6 @@
 | 兼容终端的库与证书 | 包括 libandroid-selinux、PCRE2、libcurl、libiconv、nghttp2、nghttp3、ngtcp2、libssh2、OpenSSL、zlib、zstd 和 CA 证书。归档、版本和 SHA-256 见 [termux-assets.json](scripts/termux-assets.json)。APK 的 `assets/terminal/licenses/` 保留各包的许可声明。源码、配置和补丁见 [Termux 打包仓库](https://github.com/termux/termux-packages/tree/master/packages)。[适配脚本](scripts/android-tools.py) 记录库文件改名和查找路径调整。 |
 | Debian GNU/Linux | 软件包清单写入 assets/guest/packages.txt。各软件包的版权说明保存在来宾系统 /usr/share/doc 中。源包可通过 [Debian Sources](https://sources.debian.org/) 或 [Debian Snapshot](https://snapshot.debian.org/) 按清单版本获取。 |
 | Linux 内核 | 使用 Debian linux-image-arm64 的原版内核与模块，GPL-2.0，源码与打包配置见 [Debian Linux 源包](https://sources.debian.org/src/linux/)。 |
+| [HevSocks5Tunnel 2.21.0](https://github.com/heiher/hev-socks5-tunnel/tree/2.21.0) | MIT，使用上游静态 ARM64 Linux 可执行文件。构建时核对固定 SHA-256，[许可](guest/hev-socks5-tunnel.LICENSE)保存在来宾系统。仅在 Debian 内提供 TUN 转换。 |
 
 工作流中的 QEMU、Android SDK、NDK、GitHub Actions 和 Docker 用于构建、测试，不作为来宾程序分发。

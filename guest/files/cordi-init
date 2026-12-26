@@ -10,9 +10,21 @@ mountpoint -q /dev/pts || mount -t devpts -o mode=0620,gid=5 devpts /dev/pts
 mountpoint -q /dev/shm || mount -t tmpfs -o mode=1777 tmpfs /dev/shm
 mount -t tmpfs -o mode=1777 tmpfs /tmp
 mount -o remount,rw,noatime /
+# The host can only extend an offline sparse image. Complete the corresponding
+# ext4 expansion here, using the guest kernel's mounted-filesystem resize.
+disk=$(blkid -L cordiroot)
+if [ -b "$disk" ]; then
+    resize2fs "$disk" >/run/cordi-resize.log 2>&1 || touch /run/cordi-resize-failed
+else
+    touch /run/cordi-resize-failed
+fi
 hostname cordihost
 ip link set lo up
 modprobe virtio_console
+: > /etc/resolv.conf
+case " $(cat /proc/cmdline) " in
+    *' cordihost.public=1 '*) /usr/local/sbin/cordi-net || echo "CordiHost virtual NIC unavailable" ;;
+esac
 mkdir -p /run/user/1000
 chown cordi:cordi /run/user/1000
 chmod 700 /run/user/1000
