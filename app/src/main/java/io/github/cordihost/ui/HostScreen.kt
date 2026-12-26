@@ -305,7 +305,7 @@ private fun Prerequisites(state: HostState, host: HostController, allowRoot: () 
         HorizontalDivider(color = Line)
         CapabilityRow(Glyph.Cpu, "虚拟化", avf, canRun)
         if (instruction != null) Text(instruction, fontSize = 14.sp, lineHeight = 22.sp, color = Muted)
-        if (!state.busy && vm != Capability.OLD_ANDROID && vm != Capability.WRONG_ABI) {
+        if (!state.busy && (vm != Capability.OLD_ANDROID && vm != Capability.WRONG_ABI || access == Access.DENIED || access == Access.ROOT_CONSENT)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (access != Access.GRANTED && access != Access.REQUESTING) {
                     OutlinedButton(
@@ -404,7 +404,8 @@ private fun Details(
                     Text(buildString {
                         appendLine("${Build.MANUFACTURER} · ${Build.MODEL}")
                         appendLine("Android ${Build.VERSION.RELEASE} · API ${Build.VERSION.SDK_INT}")
-                        appendLine(Build.SUPPORTED_ABIS.joinToString())
+                        appendLine("内核  ${android.system.Os.uname().machine}")
+                        appendLine("应用 ABI  ${Build.SUPPORTED_ABIS.joinToString()}")
                         appendLine("Shizuku  ${state.access}")
                         append("AVF  ${state.probe.capability}")
                         for (line in listOf(state.probe.detail, state.fallback, state.error, state.diagnostic)) {

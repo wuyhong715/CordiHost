@@ -30,7 +30,7 @@ android {
             keepDebugSymbols += "**/libbusybox.so"
         }
     }
-    androidResources { noCompress += "gz" }
+    androidResources { noCompress += "chz" }
     testOptions {
         unitTests.all {
             it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")

@@ -21,18 +21,29 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Restore verified image from the exact guest sources
+        uses: actions/cache@v5
+        id: guest
+        with:
+          key: cordi-debian-v1-${{ hashFiles('guest/**') }}
+          path: |
+            dist/guest/
+            dist/desktop.png
       - name: Build Linux with Debian archive signature verification
+        if: steps.guest.outputs.cache-hit != 'true'
         run: |
           mkdir dist
           docker run --rm --privileged -v "$PWD/guest:/src:ro" -v "$PWD/dist:/out" \
             debian:trixie-slim /src/build.sh
           sudo chown -R "$USER" dist
       - name: Boot with a virtio console in QEMU
+        if: steps.guest.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install --no-install-recommends -y qemu-system-arm python3-pil
           /usr/bin/python3 -u guest/smoke.py dist
       - name: Compress tested assets
+        if: steps.guest.outputs.cache-hit != 'true'
         run: python3 guest/bundle.py dist
       - uses: actions/upload-artifact@v7
         with:
@@ -103,6 +114,7 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk dist/apks/CordiHost.apk
           cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk dist/apks/instrumentation.apk
           unzip -l dist/apks/CordiHost.apk | grep -E 'guest/|libbusybox|libcordipty|xterm.js'
+          python3 scripts/check-apk.py dist/apks/CordiHost.apk
           (cd dist/apks && sha256sum CordiHost.apk > CordiHost.apk.sha256)
       - uses: actions/upload-artifact@v7
         with:

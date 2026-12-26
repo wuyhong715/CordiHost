@@ -15,10 +15,11 @@ manifest = {
     'params': Path(__file__).with_name('boot-params.txt').read_text().strip(),
     'files': {},
 }
+# A .gz asset is transparently unpacked and renamed by Android Gradle Plugin.
 for name in ('kernel', 'initrd', 'root.img'):
     path = (out if name == 'root.img' else assets) / name
     digest = hashlib.sha256()
-    with path.open('rb') as src, gzip.open(assets / (name + '.gz'), 'wb', compresslevel=4) as dest:
+    with path.open('rb') as src, gzip.open(assets / (name + '.chz'), 'wb', compresslevel=4) as dest:
         while (chunk := src.read(1024 * 1024)):
             digest.update(chunk)
             dest.write(chunk)

@@ -35,6 +35,12 @@ object RuntimePolicy {
         }
     }
 
+    fun deviceLimit(sdk: Int, machine: String): Capability? = when {
+        sdk < 35 -> Capability.OLD_ANDROID
+        machine !in setOf("aarch64", "arm64") -> Capability.WRONG_ABI
+        else -> null
+    }
+
     fun parseVmInfo(code: Int, output: String): Probe {
         val lines = output.lineSequence().map { it.trim() }.toSet()
         val state = when {

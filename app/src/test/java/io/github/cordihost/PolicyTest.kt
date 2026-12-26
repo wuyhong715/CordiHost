@@ -13,6 +13,12 @@ class PolicyTest {
         }
     }
 
+    @Test fun nativeKernelMustMatchTheBundledLinuxImage() {
+        assertEquals(Capability.OLD_ANDROID, RuntimePolicy.deviceLimit(34, "aarch64"))
+        assertEquals(Capability.WRONG_ABI, RuntimePolicy.deviceLimit(35, "x86_64"))
+        assertNull(RuntimePolicy.deviceLimit(35, "aarch64"))
+    }
+
     @Test fun protectedOnlyAndKvmDoNotImplyCustomSupport() {
         val info = RuntimePolicy::parseVmInfo
         assertEquals(Capability.NO_VM, info(0, "VMs are not supported.\n/dev/kvm exists.").capability)

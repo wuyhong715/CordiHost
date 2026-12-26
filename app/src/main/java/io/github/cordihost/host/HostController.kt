@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.SystemClock
+import android.system.Os
 import io.github.cordihost.avf.IVirtualMachineHost
 import io.github.cordihost.avf.ShizukuAccess
 import io.github.cordihost.terminal.ConsoleCodec
@@ -109,16 +110,16 @@ class HostController(private val context: Context) {
         current.update { it.copy(probe = Probe(Capability.UNAVAILABLE, "Shizuku 服务已断开"), disk = null) }
     }
 
-    private fun initialProbe(): Probe? = when {
-        Build.VERSION.SDK_INT < 35 -> Probe(Capability.OLD_ANDROID)
-        "arm64-v8a" !in Build.SUPPORTED_ABIS -> Probe(Capability.WRONG_ABI)
-        else -> null
-    }
+    // Android's ABI list may include translated binaries. Only the host kernel
+    // architecture can determine whether crosvm can boot an ARM64 Image.
+    private fun initialProbe(): Probe? =
+        RuntimePolicy.deviceLimit(Build.VERSION.SDK_INT, Os.uname().machine)?.let { Probe(it) }
 
     private fun probe() {
         if (probeJob?.isActive == true) return
-        initialProbe()?.let { p ->
-            current.update { it.copy(probe = p) }
+        val limit = initialProbe()
+        if (limit?.capability == Capability.OLD_ANDROID) {
+            current.update { it.copy(probe = limit) }
             return
         }
         current.update { it.copy(probe = Probe(Capability.CHECKING)) }
@@ -139,7 +140,10 @@ class HostController(private val context: Context) {
                     "TIMEOUT" -> Probe(Capability.UNAVAILABLE, "vm info 超时")
                     else -> RuntimePolicy.parseVmInfo(code.toIntOrNull() ?: -1, detail)
                 }
-                current.update { it.copy(probe = result, disk = disk) }
+                val eligible = if (result.capability == Capability.CUSTOM_CANDIDATE && limit != null) {
+                    limit.copy(detail = result.detail)
+                } else result
+                current.update { it.copy(probe = eligible, disk = disk) }
             } catch (e: Exception) {
                 if (e is CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
                 current.update { it.copy(probe = Probe(Capability.UNAVAILABLE, e.describe())) }

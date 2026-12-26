@@ -79,7 +79,7 @@ internal class GuestStore(private val context: Context, instance: String) {
                 }
                 var last = -1L
                 replace(entry.name) { output ->
-                    GZIPInputStream(context.assets.open("guest/${entry.name}.gz"), 128 * 1024).use { input ->
+                    GZIPInputStream(context.assets.open("guest/${entry.name}.chz"), 128 * 1024).use { input ->
                         unpackSparse(input, output, entry) { bytes ->
                             val percent = bytes * 100 / entry.size
                             if (percent != last) {
