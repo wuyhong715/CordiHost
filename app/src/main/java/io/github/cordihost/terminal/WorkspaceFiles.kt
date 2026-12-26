@@ -125,7 +125,9 @@ internal class LocalFiles(home: File) : WorkspaceFiles {
             created?.let { original ->
                 runCatching {
                     val current = Os.lstat(dest.path)
-                    if (current.st_dev == original.st_dev && current.st_ino == original.st_ino) Os.unlink(dest.path)
+                    if (current.st_dev == original.st_dev && current.st_ino == original.st_ino) {
+                        Files.delete(dest.toPath())
+                    }
                 }
             }
             throw error
