@@ -19,8 +19,16 @@ capture() {
     if [[ -n "${guest_pid:-}" ]]; then kill "$guest_pid" 2>/dev/null || true; fi
 }
 trap capture EXIT
+# The API 35 runner can report boot complete while its launcher is still
+# processing first-boot and package broadcasts. Don't start a heavy install
+# and instrumentation on top of that backlog. Leave any ANR dialog visible
+# so a hung launcher (or app) cannot silently pass the screenshot checks.
+adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME > /dev/null
+adb shell cmd package wait-for-background-handler --timeout 45000
 adb install -r dist/apks/CordiHost.apk
 adb install -r dist/apks/instrumentation.apk
+adb shell cmd package wait-for-handler --timeout 45000
+adb shell cmd package wait-for-background-handler --timeout 45000
 test_class=io.github.cordihost.SoftwareSessionTest
 runner=io.github.cordihost.test/io.github.cordihost.HostTestRunner
 if [[ "${1:-console}" = software ]]; then

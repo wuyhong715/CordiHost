@@ -292,6 +292,13 @@ try:
     assert b'pointer 320 241' in output, output
     print('Desktop and touch coordinates passed', flush=True)
     verify_workstation()
+    # Check the actual ext4 image after XTerm and all GTK clients have
+    # started as cordi. A stale system cache leaves duplicate user caches.
+    send(b'IN', b"test -n \"$(fc-list :lang=zh-cn)\" && "
+         b"test -n \"$(ls /var/cache/fontconfig/*.cache-* 2>/dev/null)\" && "
+         b"! compgen -G \"$HOME/.cache/fontconfig/*.cache-*\" && echo FONTS-''CACHED\r")
+    expect_output(b'FONTS-CACHED')
+    print('Prebuilt Chinese font caches reused on first desktop login', flush=True)
     send(b'IN', b'exit\r')
     assert receive(b'TABEND') == struct.pack('!I', 1)
     windows_until(lambda w: w['program'].lower() == 'xterm')

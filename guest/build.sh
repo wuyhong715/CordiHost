@@ -15,7 +15,7 @@ packages=(
     python3-venv unzip build-essential pkg-config
     python3 python3-pil python3-xlib python3-gi gir1.2-gtk-3.0
     xvfb x11-xserver-utils x11-utils xterm icewm xclip xdotool wmctrl
-    xfonts-base fonts-dejavu-core fonts-wqy-microhei x11-apps locales
+    fontconfig xfonts-base fonts-dejavu-core fonts-wqy-microhei x11-apps locales
     dbus-x11 xfconf libgarcon-common xdg-user-dirs xdg-utils desktop-file-utils
     shared-mime-info adwaita-icon-theme adwaita-icon-theme-legacy librsvg2-common
     thunar thunar-archive-plugin gvfs mousepad ristretto tumbler galculator
@@ -114,6 +114,18 @@ if image[56:60] != b'ARM\x64':
 Path(sys.argv[2]).write_bytes(image)
 PY
 rm -f "$root"/boot/{vmlinuz,initrd.img}-* "$root"/{initrd.img,vmlinuz}*
+# mkfs.ext4 -d stores whole-second directory mtimes. Fontconfig also
+# compares nanoseconds. Without this step IceWM, XTerm and GTK can each
+# rescan every font at the same time on the emulated CPU at first login.
+chroot "$root" python3 -I - <<'PY'
+import os
+for root in ('/usr/share/fonts', '/usr/local/share/fonts'):
+    for path, _, _ in os.walk(root):
+        info = os.stat(path)
+        seconds = info.st_mtime_ns // 1_000_000_000
+        os.utime(path, ns=(info.st_atime_ns, seconds * 1_000_000_000))
+PY
+chroot "$root" fc-cache --system-only --force
 chroot "$root" dpkg-query -W -f='${binary:Package}\t${Version}\n' > /out/packages.txt
 du -sh "$root"
 truncate -s 4G /out/root.img

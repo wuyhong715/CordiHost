@@ -69,6 +69,13 @@ CordiHost 把一台 Debian 13 电脑装进 Android。手机竖着用手指操作
 
 ### 安装软件
 
+<p align="center">
+  <a href="docs/installed.webp"><img src="docs/installed.webp" width="24%" alt="软件中心筛选出已安装的 Geany，提供打开和移除操作"></a>
+  <a href="docs/geany.webp"><img src="docs/geany.webp" width="24%" alt="从软件中心启动 Geany 后选中刚输入的两行文字"></a>
+</p>
+
+图中是[在 Android 15 模拟器上验证](https://github.com/wuyhong715/CordiHost/actions/runs/52010366907)的安装结果。初始系统盘不含 Geany。测试通过 APT 安装后，在软件中心查找并打开它，输入两行文字再复制回读。
+
 在联网的 Debian 中打开「软件中心」。可搜索精选的 13 款软件，例如 Geany、Firefox ESR 和 LibreOffice Writer。点安装后先核对软件包名称，确认后在新终端查看下载量、依赖和安装进度。遇到 APT 确认提示，按屏幕指示操作。安装完成按回车回到软件中心。在已安装的精选软件旁点「打开」即可启动。也可按 Ctrl+F，输入名称，结果唯一且已安装时按回车打开。
 
 要找其他包，切到「软件源」，首次使用点「更新索引」，再输入至少两个字符的包名前缀，点「查找」。每次最多列出 32 项。精选软件可从界面单独移除，保留依赖。其他包可在终端管理。例如试装 `tree` 并列出主目录。
@@ -129,11 +136,12 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory ~/preview &
 ## 文件、目录和应用协作
 
 <p align="center">
-  <a href="docs/phone-copy.webp"><img src="docs/phone-copy.webp" width="16%" alt="在手机应用中打开只读副本，或在 Debian 中编辑"></a>
-  <a href="docs/linux-share.webp"><img src="docs/linux-share.webp" width="80%" alt="从手机导入的两个文件出现在 Thunar 的共享目录中，旁边的 XTerm 保持运行"></a>
+  <a href="docs/phone-copy.webp"><img src="docs/phone-copy.webp" width="14%" alt="在手机应用中打开只读副本，或在 Debian 中编辑"></a>
+  <a href="docs/phone-edit.webp"><img src="docs/phone-edit.webp" width="14%" alt="在 Ristretto 和 Mousepad 中打开从手机导入的湖心岛图片和旅行手记"></a>
+  <a href="docs/linux-share.webp"><img src="docs/linux-share.webp" width="68%" alt="从手机导入的两个文件出现在 Thunar 的共享目录中，旁边的 XTerm 保持运行"></a>
 </p>
 
-左图是从 Linux 交给 Android 的文件操作。右图是用手机选择器多选导入后，在 Linux 桌面拖动窗口的结果。两张图使用[同一次构建](https://github.com/wuyhong715/CordiHost/actions/runs/52005791372)，分别来自联合测试和双核 Android 15 模拟器里的软件模拟会话。
+中图来自[内置软件模拟](https://github.com/wuyhong715/CordiHost/actions/runs/52010366907)。用系统选择器同时导入一篇笔记和一张图片，在看图时编辑笔记，然后导出到另一个手机文件夹。导出图片和原图逐字节相同，笔记只多了新输入的一行。左右两图来自[较早的构建](https://github.com/wuyhong715/CordiHost/actions/runs/52005791372)，展示文件操作菜单和触屏拖动后的共享目录。
 
 **手动传输**　点桌面或终端工具栏的文件夹图标，选择「从手机导入」可多选文件，点文件名可保存到手机。桌面的「在桌面查看共享目录」会打开 Thunar。其他应用也可从系统分享菜单选择 CordiHost。在手机上确认后，文件将导入当前会话的 `~/Share`，分享的文本可手动命名或留空自动生成 `.txt` 文件。导入不会自动执行内容。
 
