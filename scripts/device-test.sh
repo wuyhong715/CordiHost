@@ -8,6 +8,7 @@ capture() {
     adb exec-out screencap -p > evidence/last-screen.png || true
     for file in home terminal linux linux-decoded android-desktop exchange agent consent preview folder browser resources traffic incoming \
         browser-debug picker-debug incoming-debug software-terminal software-desktop software-debug software-home software-device \
+        software-tabs software-progress \
         desktop-picker desktop-settings desktop-portrait desktop-fullscreen desktop-keyboard desktop-windows desktop-files \
         desktop-editor desktop-software desktop-clipboard desktop-images desktop-debug; do
         if adb shell run-as io.github.cordihost test -s "files/$file.png"; then

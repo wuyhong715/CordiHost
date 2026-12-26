@@ -16,6 +16,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DesktopTest {
+    @Test fun unchangedFramesReducePollingAndNewInputRestoresTheInteractiveRate() {
+        val link = DesktopLink({ true }) { fail(it) }
+        assertEquals(78L, link.interval(true))
+        assertEquals(50L, link.interval(false))
+        repeat(10) { link.receive(Packet("JPEG", byteArrayOf())) }
+        assertEquals(145L, link.interval(true))
+        repeat(20) { link.receive(Packet("JPEG", byteArrayOf())) }
+        link.input("WINDOWS")
+        assertEquals(320L, link.interval(false))
+        link.input("X", "key a")
+        assertEquals(50L, link.interval(false))
+    }
     @Test fun letterboxIsIgnoredButDragReleaseIsClamped() {
         val v = DesktopViewport()
         assertNull(v.point(0f, 0f))

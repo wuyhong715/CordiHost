@@ -153,6 +153,9 @@ internal class DesktopChecks(
         button("桌面输入")
         val text = "晨光穿过松林，湖面起了薄雾。"
         compose.onNode(hasSetTextAction()).performTextInput(text)
+        button("桌面输入")
+        button("桌面输入")
+        compose.onNode(hasSetTextAction()).assertTextContains(text)
         compose.onNodeWithText("发送").performClick()
         button("桌面输入")
         compose.waitForIdle()
@@ -212,13 +215,14 @@ internal class DesktopChecks(
         compose.onNode(hasText("文件") and hasAnyAncestor(isDialog())).performClick()
         window("Thunar")
         until("painted folder icons") {
-            host.desktop.value?.let { colors(it) { r, g, b -> b > 210 && g > 125 && b - r > 50 } > 80 } == true
+            host.desktop.value?.let(::visibleFolders) == true
         }
-        captureRenderedScreen("desktop-files.png")
+        captureRenderedScreen("desktop-files.png", ::visibleFolders)
         compose.onNodeWithText("图片").performClick()
         window("Ristretto")
         until("painted photo") {
-            host.desktop.value?.let { colors(it) { r, g, b -> g - r > 25 && g > 65 && b > 70 } > 3600 } == true
+            host.desktop.value?.let { !visibleFolders(it) &&
+                colors(it) { r, g, b -> g - r > 25 && g > 65 && b > 70 } > 3600 } == true
         }
         captureRenderedScreen("desktop-images.png")
         compose.onNodeWithText("软件中心").performClick()
@@ -226,7 +230,9 @@ internal class DesktopChecks(
         until("software center buttons") {
             host.desktop.value?.let { colors(it) { r, g, b -> g > 200 && b in 150..225 && r in 85..170 && g-r > 65 } > 125 } == true
         }
-        captureRenderedScreen("desktop-software.png")
+        captureRenderedScreen("desktop-software.png") { bitmap ->
+            colors(bitmap) { r, g, b -> g > 200 && b in 150..225 && r in 85..170 && g-r > 65 } > 105
+        }
         button("切换窗口")
         until("switcher contains editor", 10000) {
             compose.onAllNodesWithText("Mousepad").fetchSemanticsNodes().isNotEmpty()

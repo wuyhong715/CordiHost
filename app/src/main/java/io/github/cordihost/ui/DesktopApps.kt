@@ -12,29 +12,69 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.cordihost.host.HostController
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
-private data class App(val id: String, val name: String, val glyph: Glyph, val tint: Color)
+private data class App(val id: String, val name: String, val glyph: Glyph, val tint: Color, val program: String)
 private val blue = Color(0xFF9CCAFF)
 private val lilac = Color(0xFFCAADFB)
 private val apps = listOf(
-    App("files", "文件", Glyph.Folder, Warm),
-    App("editor", "文本编辑", Glyph.Edit, blue),
-    App("images", "图片", Glyph.Image, lilac),
-    App("terminal", "终端", Glyph.Terminal, Mint),
-    App("software", "软件中心", Glyph.Software, Alert),
-    App("share", "共享目录", Glyph.Link, Mint),
-    App("archive", "压缩包", Glyph.Archive, Warm),
-    App("calculator", "计算器", Glyph.Calculator, blue),
-    App("tasks", "任务管理", Glyph.Cpu, Alert),
-    App("apps", "全部应用", Glyph.Apps, lilac)
+    App("files", "文件", Glyph.Folder, Warm, "thunar"),
+    App("editor", "文本编辑", Glyph.Edit, blue, "mousepad"),
+    App("images", "图片", Glyph.Image, lilac, "ristretto"),
+    App("terminal", "终端", Glyph.Terminal, Mint, "xterm"),
+    App("software", "软件中心", Glyph.Software, Alert, "cordisoftware"),
+    App("share", "共享目录", Glyph.Link, Mint, "thunar"),
+    App("archive", "压缩包", Glyph.Archive, Warm, "xarchiver"),
+    App("calculator", "计算器", Glyph.Calculator, blue, "galculator"),
+    App("tasks", "任务管理", Glyph.Cpu, Alert, "taskmanager"),
+    App("apps", "全部应用", Glyph.Apps, lilac, "appfinder")
 )
+
+/** A cold GTK launch under software emulation can take a long time. Report
+ * the request until the window is active. Never launch a second copy on timeout. */
+@Composable
+internal fun LaunchIndicator(id: String, host: HostController, modifier: Modifier, done: () -> Unit) {
+    val app = apps.firstOrNull { it.id == id } ?: return
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var timeout by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(lifecycle, id) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            repeat(90) {
+                host.requestWindows()
+                delay(if (it < 8) 600L else 1800L)
+                if (host.windows.value.any { window ->
+                        window.active && window.program.contains(app.program, ignoreCase = true)
+                    }) {
+                    done()
+                    return@repeatOnLifecycle
+                }
+            }
+            timeout = true
+            delay(6000)
+            done()
+        }
+    }
+    Row(modifier.padding(10.dp).clip(RoundedCornerShape(14.dp)).background(Surface)
+        .semantics { liveRegion = LiveRegionMode.Polite }.clickable(onClickLabel = "隐藏提示", onClick = done)
+        .padding(horizontal = 15.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!timeout) CircularProgressIndicator(Modifier.size(17.dp), color = app.tint, strokeWidth = 2.dp)
+        Text(if (timeout) "尚未看到${app.name}，可在「切换窗口」中查看" else "正在打开${app.name}…",
+            color = if (timeout) Warm else TextMain, fontSize = 14.sp)
+    }
+}
 
 @Composable
 internal fun AppDock(launch: (String) -> Unit) {

@@ -18,6 +18,11 @@ class SoftwareCommandTest {
 
     private fun List<String>.values(flag: String) = indices.filter { this[it] == flag }.map { this[it + 1] }
 
+    @Test fun twoCoreDefaultLeavesCapacityForAndroidWithoutCappingExplicitChoices() {
+        assertEquals(listOf(1, 1, 2, 2, 2), listOf(1, 2, 3, 4, 8).map(RuntimePolicy::defaultSoftwareCpus))
+        assertEquals("2", command(software.copy(softwareCpuLimit = 2)).values("-smp").single())
+    }
+
     @Test fun explicitSoftwareModeDoesNotDependOnShizukuOrAvf() {
         for (access in Access.entries) for (capability in Capability.entries) {
             assertEquals(Backend.SOFTWARE, RuntimePolicy.decide(Preference.SOFTWARE, access, capability))

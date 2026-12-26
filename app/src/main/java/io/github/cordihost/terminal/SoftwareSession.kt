@@ -9,6 +9,7 @@ import io.github.cordihost.host.RuntimePolicy
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
@@ -71,7 +72,14 @@ internal class SoftwareSession(
             put("ANDROID_DATA", "/data")
         }
         consume(Packet("BOOT", byteArrayOf()))
-        val process = builder.start()
+        // Only the child and its TCG workers should inherit this lower CPU
+        // priority. Never renice the main thread or a shared coroutine worker.
+        val launch = FutureTask {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT + 3)
+            builder.start()
+        }
+        thread(name = "debian-launch") { launch.run() }
+        val process = launch.get()
         child = process
         if (stopped.get()) {
             process.destroyForcibly()

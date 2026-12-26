@@ -3,9 +3,9 @@ package io.github.cordihost
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -100,16 +100,23 @@ class SoftwareSessionTest {
                 Regex("DISK-OK"))
             terminalEvidence()
             desktopEvidence()
+            secondTerminal()
             shutdown()
 
             compose.waitForIdle()
             if (compose.onAllNodesWithContentDescription("返回工作区").fetchSemanticsNodes().isNotEmpty()) {
                 compose.onNodeWithContentDescription("返回工作区").performClick()
             }
-            boot(desktop = true)
+            boot(shortcut = "文本编辑")
             compose.waitUntil(20000) {
                 compose.onAllNodesWithContentDescription("桌面输入").fetchSemanticsNodes().isNotEmpty()
             }
+            await("home shortcut opens Mousepad", 220000, 1000) {
+                compose.mainClock.advanceTimeBy(240)
+                compose.runOnUiThread { host.requestWindows() }
+                host.windows.value.any { it.program.equals("Mousepad", true) && it.active }
+            }
+            Log.i("CordiCheck", "Home shortcut started Debian and opened Mousepad")
             // The marker is absent from this command and from the new PTY's
             // history. /tmp is a fresh tmpfs, while HOME is on the same ext4.
             shell("test ! -e /tmp/first-boot && cat ~/persistent.txt", Regex.fromLiteral(marker))
@@ -126,11 +133,15 @@ class SoftwareSessionTest {
         }
     }
 
-    private fun boot(desktop: Boolean = false) {
+    private fun boot(shortcut: String? = null) {
         val run = host.state.value.runId
         assertEquals(Backend.SOFTWARE, host.state.value.selection)
-        compose.onNodeWithText(if (desktop) "启动桌面" else "启动到终端").performScrollTo().performClick()
+        compose.onNodeWithText(shortcut ?: "启动到终端").performScrollTo().performClick()
         assertEquals(run + 1, host.state.value.runId)
+        if (run == 0L) {
+            await("initial image progress", 60000) { (host.state.value.installPercent ?: 0) in 1..99 }
+            captureRenderedScreen("software-progress.png")
+        }
         await("Debian boot", 625000) { host.state.value.phase == Phase.ACTIVE }
         val state = host.state.value
         assertEquals(Backend.SOFTWARE, state.backend)
@@ -200,15 +211,14 @@ class SoftwareSessionTest {
             }
         }
         val previous = checkNotNull(host.desktop.value)
-        val before = sample(previous)
-        compose.runOnUiThread { host.launchApp("files") }
+        compose.onNodeWithText("文件").performClick()
         await("Thunar window", 150000, 1000) {
             compose.runOnUiThread { host.requestWindows() }
             host.windows.value.any { it.program.contains("thunar", true) }
         }
         await("painted file manager", 90000, 1500) {
             val frame = host.desktop.value
-            if (frame != null && frame !== previous && painted(before, sample(frame))) true
+            if (frame != null && frame !== previous && visibleFolders(frame)) true
             else {
                 compose.runOnUiThread { host.requestFrame(true) }
                 false
@@ -216,32 +226,47 @@ class SoftwareSessionTest {
         }
         val frame = checkNotNull(host.desktop.value)
         compose.waitForIdle()
-        captureRenderedScreen("software-device.png")
+        captureRenderedScreen("software-device.png", ::visibleFolders)
         context.openFileOutput("software-desktop.png", Context.MODE_PRIVATE).use {
             assertTrue(frame.compress(Bitmap.CompressFormat.PNG, 100, it))
         }
         Log.i("CordiCheck", "Software desktop ${frame.width}x${frame.height} ${host.windows.value.map { it.program }}")
     }
 
-    private fun sample(frame: Bitmap): IntArray {
-        val sample = Bitmap.createScaledBitmap(frame, 96, 64, true)
-        val pixels = IntArray(96 * 64)
-        sample.getPixels(pixels, 0, 96, 0, 0, 96, 64)
-        sample.recycle()
-        return pixels
-    }
-
-    // A window appearing in EWMH can precede GTK painting its contents by
-    // several seconds. Also require the blue folder icons in our image.
-    private fun painted(before: IntArray, after: IntArray): Boolean {
-        val changed = after.indices.count { i ->
-            kotlin.math.abs(Color.red(after[i]) - Color.red(before[i])) +
-                kotlin.math.abs(Color.green(after[i]) - Color.green(before[i])) +
-                kotlin.math.abs(Color.blue(after[i]) - Color.blue(before[i])) > 30
+    private fun secondTerminal() {
+        compose.onNodeWithContentDescription("返回终端").performClick()
+        compose.onNodeWithContentDescription("新建终端").performClick()
+        compose.waitUntil(30000) { host.tabs.value.selectedId == 2 }
+        val root = compose.activity.window.decorView
+        val active = AtomicReference("false")
+        fun waitForPage(expression: String) {
+            active.set("false")
+            compose.waitUntil(45000) {
+                compose.runOnUiThread { webView(root)?.evaluateJavascript(expression, active::set) }
+                active.get() == "true"
+            }
         }
-        val folders = after.count { Color.blue(it) > 210 && Color.green(it) > 125 &&
-            Color.blue(it) - Color.red(it) > 50 }
-        return changed > after.size / 30 && folders > 15
+        waitForPage("typeof window.focusInput === 'function' && document.body.innerText.includes('cordi@')")
+        compose.onNodeWithContentDescription("显示键盘").performClick()
+        waitForPage("document.activeElement === term.textarea")
+        val activeTab = host.terminal
+        var cursor = 0L
+        while (true) cursor = activeTab.after(cursor)?.first ?: break
+        for (command in listOf("uname -srm", "tty", "ls -1", "df -h /")) {
+            test.sendStringSync(command)
+            test.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+        }
+        var received = ""
+        await("keyboard command output on second tab", 30000) {
+            activeTab.after(cursor)?.let { (next, bytes) ->
+                cursor = next
+                received += String(bytes)
+            }
+            listOf("aarch64", "/dev/pts/", "Pictures", "/dev/vda").all { it in received }
+        }
+        waitForPage("document.body.innerText.includes('/dev/vda')")
+        captureRenderedScreen("software-tabs.png")
+        Log.i("CordiCheck", "Repeated keyboard input on a second software PTY with XTerm and Thunar running passed")
     }
 
     private fun await(label: String, timeout: Long, interval: Long = 200, ready: () -> Boolean) {

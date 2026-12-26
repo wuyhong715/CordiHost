@@ -147,6 +147,8 @@ class Desktop:
         self.emit = emit
         self.processes = []
         self.display = None
+        self.capture = None
+        self.pointer_position = None
         self.mode = MODES[0]
         self.registered = set()
         self.last_full = 0
@@ -269,6 +271,7 @@ class Desktop:
             self.run('xrandr', '--addmode', 'screen', name)
             self.registered.add(mode)
         self.release_buttons()
+        self.pointer_position = None
         self.run('xrandr', '--output', 'screen', '--mode', name)
         actual = self.root.get_geometry()
         if (actual.width, actual.height) != mode:
@@ -338,7 +341,7 @@ class Desktop:
     def open(self):
         if self.display:
             return
-        from Xlib import display
+        from Xlib import X, display
         try:
             address = os.environ['DBUS_SESSION_BUS_ADDRESS']
             self.spawn('dbus-daemon', '--session', '--address=' + address, '--nofork', '--nopidfile')
@@ -355,7 +358,15 @@ class Desktop:
             if not self.display:
                 raise RuntimeError('X11 启动失败')
             self.root = self.display.screen().root
+            # Android already generates key repeats for held keys. A slow
+            # emulated server must not repeat between an XTest press/release.
+            self.display.change_keyboard_control(auto_repeat_mode=X.AutoRepeatModeOff)
             self.resize(self.mode)
+            # Xvfb can generate a 32-byte DamageNotify while servicing
+            # GetImage on the root. On a shared socket that event can land
+            # inside the pixel reply, shifting the rows by eight pixels.
+            # Keep a separate, event-free reader for image data.
+            self.capture = display.Display(screen)
             self.damage = None
             if self.display.has_extension('DAMAGE'):
                 from Xlib.ext import damage
@@ -382,15 +393,17 @@ class Desktop:
     def _finish(self):
         self.registered.clear()
         self.buttons.clear()
+        self.pointer_position = None
         if self.selection:
             self.selection.close()
             self.selection = None
-        if self.display:
-            try:
-                self.display.close()
-            except Exception:
-                pass
-            self.display = None
+        for connection in (self.capture, self.display):
+            if connection:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+        self.capture = self.display = None
         for process in reversed(self.processes):
             if process.poll() is None:
                 process.terminate()
@@ -416,6 +429,7 @@ class Desktop:
             # Subtract BEFORE GetImage. Later draws either appear in this
             # sample or produce a notification for the following sample.
             self.display.damage_subtract(self.damage)
+            self.display.sync()  # order the reset before the separate read
         return region(bounds, *self.mode)
 
     def frame(self, request):
@@ -429,7 +443,7 @@ class Desktop:
             self.emit(b'JPEG', b'')
             return
         x, y, w, h = area
-        raw = self.root.get_image(x, y, w, h, X.ZPixmap, 0xffffffff).data
+        raw = self.capture.screen().root.get_image(x, y, w, h, X.ZPixmap, 0xffffffff).data
         image = Image.frombytes('RGB', (w, h), raw, 'raw', 'BGRX')
         if not self.painted and all(hi-lo < 40 for lo, hi in image.getextrema()):
             if now-self.waiting > 60:
@@ -487,7 +501,11 @@ class Desktop:
         from Xlib.ext import xtest
         if not (0 <= x < self.mode[0] and 0 <= y < self.mode[1] and 1 <= button <= 7):
             return
-        xtest.fake_input(self.display, X.MotionNotify, x=x, y=y)
+        # Android often ends a drag at the last MOVE coordinate. A second
+        # XTest motion before release would drag the selection twice.
+        if action != 'up' or (x, y) != self.pointer_position:
+            xtest.fake_input(self.display, X.MotionNotify, x=x, y=y)
+            self.pointer_position = x, y
         if action in ('down', 'click'):
             xtest.fake_input(self.display, X.ButtonPress, button)
             self.buttons.add(button)

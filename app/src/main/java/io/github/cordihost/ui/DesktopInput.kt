@@ -10,7 +10,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -28,14 +27,15 @@ import io.github.cordihost.host.validDesktopText
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun DesktopInput(host: HostController, modern: Boolean, run: Long, compact: Boolean) {
+internal fun DesktopInput(
+    host: HostController, modern: Boolean, compact: Boolean, value: String, change: (String) -> Unit
+) {
     val context = LocalContext.current
-    var value by rememberSaveable(run) { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     fun send(submit: Boolean) {
         if (host.sendDesktopText(value, submit)) {
-            value = ""
+            change("")
         } else {
             Toast.makeText(context, if (modern) "发送失败，请检查桌面连接"
                 else "旧镜像每次只能输入 128 个英文字符", Toast.LENGTH_SHORT).show()
@@ -65,7 +65,7 @@ internal fun DesktopInput(host: HostController, modern: Boolean, run: Long, comp
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             OutlinedTextField(
                 value, { text ->
-                    if (validDesktopText(text)) value = text
+                    if (validDesktopText(text)) change(text)
                     else Toast.makeText(context, "每次最多发送 8 KiB 文本", Toast.LENGTH_SHORT).show()
                 },
                 modifier = Modifier.weight(1f).focusRequester(focus), singleLine = true,
@@ -75,7 +75,7 @@ internal fun DesktopInput(host: HostController, modern: Boolean, run: Long, comp
             )
             DesktopButton("发送") { send(false) }
             DesktopButton("⌫") {
-                if (value.isNotEmpty()) value = value.substring(0, value.offsetByCodePoints(value.length, -1))
+                if (value.isNotEmpty()) change(value.substring(0, value.offsetByCodePoints(value.length, -1)))
                 else host.desktopInput("key BackSpace")
             }
             DesktopButton("↵") { send(true) }

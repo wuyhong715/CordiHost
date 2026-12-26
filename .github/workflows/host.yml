@@ -164,8 +164,8 @@ jobs:
         if: matrix.suite == 'console'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-arm
-          unzip -q dist/apks/CordiHost.apk 'assets/guest/*.chz' -d dist
+          sudo apt-get install -y --no-install-recommends qemu-system-arm android-sdk-libsparse-utils
+          unzip -q dist/apks/CordiHost.apk 'assets/guest/*.chz' assets/guest/manifest.json -d dist
       - name: Verify the exact APK and enable the Android emulator
         run: |
           (cd dist/apks && sha256sum -c CordiHost.apk.sha256)

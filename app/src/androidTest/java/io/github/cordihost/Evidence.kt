@@ -7,6 +7,21 @@ import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertTrue
 
+/** The empty Thunar frame, the blue Android dock icon and the mountain
+ * wallpaper must not satisfy the file-manager readiness check. */
+internal fun visibleFolders(frame: Bitmap): Boolean {
+    val image = Bitmap.createScaledBitmap(frame, 160, 240, true)
+    val pixels = IntArray(image.width * image.height)
+    image.getPixels(pixels, 0, image.width, 0, 0, image.width, image.height)
+    if (image !== frame) image.recycle()
+    return pixels.count {
+        val r = Color.red(it)
+        val g = Color.green(it)
+        val b = Color.blue(it)
+        r in 81..184 && g in 138..213 && b > 221 && b - g >= 24 && b - r > 64
+    } > 125
+}
+
 internal fun captureDiagnostic(name: String) {
     val test = InstrumentationRegistry.getInstrumentation()
     runCatching {

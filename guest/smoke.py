@@ -55,6 +55,8 @@ def receive(tag, timeout=120):
         decoded = base64.b64decode(payload)
         if kind in (b'ERROR', b'WARNING', b'DESKERR', b'TABFAIL', b'TABWARN'):
             raise RuntimeError(decoded)
+        if isinstance(tag, tuple) and kind in tag:
+            return kind, decoded
         if kind == tag:
             return decoded
 
@@ -126,6 +128,26 @@ def verify_workstation():
     xterm = windows_until(lambda w: w['program'].lower() == 'xterm')
     send(b'FOCUS', str(xterm['id']).encode())
     windows_until(lambda w: w['active'] and w['id'] == xterm['id'])
+    # A keypress on a stable display must send a decodable dirty rectangle,
+    # even when periodic full frames or clock redraws happen during this test.
+    for i in range(15):
+        send(b'TEXT', b': live' if not i else b'.')
+        time.sleep(0.25)
+        send(b'FRAME', b'diff')
+        frame_type, data = receive((b'JPEG', b'PATCH'), 40)
+        if frame_type != b'PATCH':
+            continue
+        w, h, left, top = struct.unpack('!4H', data[:8])
+        assert (w, h) == (1024, 640)
+        part = Image.open(BytesIO(data[8:]))
+        part.load()
+        assert 0 < part.width <= w-left and 0 < part.height <= h-top
+        assert part.width * part.height < w*h
+        print('XDamage partial frame', part.format, part.size, left, top, flush=True)
+        break
+    else:
+        raise AssertionError('XTerm editing never produced a partial update')
+    send(b'X', b'key Return')
     send(b'SUBMIT', "echo '中文输入正常' > /tmp/ime".encode())
     send(b'IN', ("for i in {1..30}; do test -s /tmp/ime && break; sleep 1; done; "
                  "test \"$(cat /tmp/ime)\" = 中文输入正常 && echo IME-''PASS\r").encode())
@@ -141,10 +163,13 @@ def verify_workstation():
     for app, match in [
         ('files', 'thunar'), ('editor', 'mousepad'), ('images', 'ristretto'),
         ('calculator', 'galculator'), ('archive', 'xarchiver'),
-        ('tasks', 'taskmanager'), ('software', 'cordisoftware')
+        ('tasks', 'taskmanager'), ('software', 'cordisoftware'), ('apps', 'appfinder'),
+        ('share', 'thunar'), ('terminal', 'xterm')
     ]:
         send(b'APP', app.encode())
-        win = windows_until(lambda w: match in w['program'].lower() and w['active'], 160)
+        win = windows_until(lambda w: match in w['program'].lower() and w['active']
+                            and (app != 'terminal' or w['id'] != xterm['id'])
+                            and (app != 'share' or 'Share' in w['title']), 160)
         print('GUI', app, win['program'], flush=True)
         time.sleep(4)
         capture('app-'+app, (1280, 800), {'files': blue_folders, 'images': painted_image,

@@ -39,7 +39,9 @@ import kotlinx.coroutines.isActive
 private enum class DesktopSheet { APPS, WINDOWS, SETTINGS, CLIPBOARD }
 
 @Composable
-internal fun DesktopPanel(state: HostState, host: HostController, back: () -> Unit) {
+internal fun DesktopPanel(
+    state: HostState, host: HostController, back: () -> Unit, initialApp: String?, consumed: () -> Unit
+) {
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -57,6 +59,8 @@ internal fun DesktopPanel(state: HostState, host: HostController, back: () -> Un
     var surface by remember { mutableStateOf<DesktopSurface?>(null) }
     var sheet by rememberSaveable(state.runId) { mutableStateOf<DesktopSheet?>(null) }
     var input by rememberSaveable(state.runId) { mutableStateOf(false) }
+    var draft by rememberSaveable(state.runId) { mutableStateOf("") }
+    var opening by rememberSaveable(state.runId) { mutableStateOf<String?>(null) }
     var immersive by rememberSaveable(state.runId) { mutableStateOf(false) }
 
     fun open(which: DesktopSheet?) {
@@ -65,7 +69,7 @@ internal fun DesktopPanel(state: HostState, host: HostController, back: () -> Un
         sheet = which
     }
     fun launch(id: String) {
-        host.launchApp(id)
+        if (id != opening && host.launchApp(id)) opening = id
         surface?.requestFocus()
     }
     fun fullScreen() {
@@ -77,6 +81,15 @@ internal fun DesktopPanel(state: HostState, host: HostController, back: () -> Un
         if (input) open(null) else immersive = false
     }
     ImmersiveBars(immersive)
+    LaunchedEffect(lifecycle, ready, initialApp, state.workstation) {
+        if (!ready || initialApp == null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            withFrameNanos { }
+            if (state.workstation) launch(initialApp)
+            else Toast.makeText(context, "旧系统盘不支持桌面应用快捷方式", Toast.LENGTH_LONG).show()
+            consumed()
+        }
+    }
     LaunchedEffect(lifecycle, mode, state.workstation) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             host.desktopMode(mode)
@@ -89,7 +102,7 @@ internal fun DesktopPanel(state: HostState, host: HostController, back: () -> Un
                 }
                 host.requestFrame(force)
                 force = false
-                delay(if (state.workstation) 78L else 170L)
+                delay(if (state.workstation) host.frameDelay() else 170L)
             }
         }
     }
@@ -152,6 +165,9 @@ internal fun DesktopPanel(state: HostState, host: HostController, back: () -> Un
                             color = Muted, fontSize = 14.sp)
                     }
                 }
+                if (state.desktopError == null) opening?.let { id ->
+                    LaunchIndicator(id, host, Modifier.align(Alignment.BottomCenter)) { opening = null }
+                }
                 state.desktopError?.let { message ->
                     Text("$message  ·  点按刷新", color = Warm, fontSize = 14.sp,
                         modifier = Modifier.align(Alignment.BottomCenter).background(Surface)
@@ -160,7 +176,7 @@ internal fun DesktopPanel(state: HostState, host: HostController, back: () -> Un
                 }
             }
             if (input) {
-                DesktopInput(host, state.workstation, state.runId, compact)
+                DesktopInput(host, state.workstation, compact, draft) { draft = it }
             } else if (!immersive && dock) {
                 if (state.workstation) {
                     AppDock(::launch)

@@ -59,7 +59,8 @@ class HostController(
                 context.getSystemService(ActivityManager::class.java).getMemoryInfo(it)
             }.totalMem.div(1024 * 1024).toInt(),
             cpuCount = configuredCpus(1),
-            softwareCpu = prefs.getInt("softwareCpu", 2).coerceIn(1, 4),
+            softwareCpu = prefs.getInt("softwareCpu",
+                RuntimePolicy.defaultSoftwareCpus(Runtime.getRuntime().availableProcessors())).coerceIn(1, 4),
             softwareDiskGiB = prefs.getInt("softwareDisk", 16).takeIf { it in RuntimePolicy.diskChoices } ?: 16,
             diskGiB = prefs.getInt("diskGiB", 16).takeIf { it in RuntimePolicy.diskChoices } ?: 16,
             preference = Preference.entries.firstOrNull { it.name == prefs.getString("mode", "") } ?: Preference.AUTO,
@@ -375,7 +376,7 @@ class HostController(
         terminals.reset()
         display.reset()
         current.update {
-            it.copy(phase = Phase.PREPARING, online = false, backend = target, runId = it.runId + 1, progress = "准备环境",
+            it.copy(phase = Phase.PREPARING, online = false, backend = target, runId = it.runId + 1, progress = "准备环境", installPercent = null,
                 error = null, fallback = null, diagnostic = "", desktopError = null, ableToForceStop = false)
         }
         scope.launch {
@@ -396,7 +397,7 @@ class HostController(
                     terminals.reset()
                     current.update {
                         it.copy(backend = Backend.NATIVE, phase = Phase.PREPARING, fallback = problem,
-                            progress = "正在启动兼容模式", runId = it.runId + 1)
+                            progress = "正在启动兼容模式", installPercent = null, runId = it.runId + 1)
                     }
                     releaseIfIdle()
                     problem = runOne(Backend.NATIVE)
@@ -410,7 +411,7 @@ class HostController(
                 val message = if (userStopped) null else reason ?: problem
                 current.update {
                     it.copy(phase = if (message == null) Phase.IDLE else Phase.FAILED, progress = "",
-                        error = message, started = 0, online = false, ableToForceStop = false)
+                        error = message, started = 0, online = false, ableToForceStop = false, installPercent = null)
                 }
                 display.reset()
                 if (target == Backend.SOFTWARE) refreshSoftwareVolume()
@@ -478,7 +479,7 @@ class HostController(
                         terminals.ready("tabs-v1" in current.value.guestCapabilities)
                         current.update {
                             if (it.phase == Phase.STOPPING) it else it.copy(
-                                phase = Phase.ACTIVE, started = SystemClock.elapsedRealtime(), progress = "",
+                                phase = Phase.ACTIVE, started = SystemClock.elapsedRealtime(), progress = "", installPercent = null,
                                 diskCapacity = if (backend == Backend.AVF) it.diskGiB else it.diskCapacity,
                                 softwareCapacity = if (backend == Backend.SOFTWARE) it.softwareDiskGiB else it.softwareCapacity,
                                 localShell = if (target.guest) it.localShell else packet.text()
@@ -492,11 +493,17 @@ class HostController(
                     "TCPOPEN", "UDPTX", "NETOPEN", "NETTX", "NETACK", "NETFIN", "NETOK", "NETDONE" -> network?.receive(packet)
                     "ACALL", "ACANCEL" -> if (target.guest && opened) endpoint.receive(packet)
                     "WARNING" -> current.update { it.copy(error = packet.text().take(200)) }
-                    "PREP" -> if (!opened) current.update { it.copy(progress = "校验镜像 · ${packet.text().take(40)}%") }
+                    "PREP" -> if (!opened) {
+                        val percent = packet.text().substringAfterLast(' ').toIntOrNull()?.takeIf { it in 0..100 }
+                        if (percent != null) current.update {
+                            if (it.phase != Phase.PREPARING) it
+                            else it.copy(progress = "部署 Debian  ·  $percent%", installPercent = percent)
+                        }
+                    }
                     "BOOT" -> if (!opened) current.update {
                         if (it.phase == Phase.STOPPING) it else it.copy(
-                            phase = Phase.BOOTING,
-                            progress = if (it.software) "软件模拟启动中，可能需要几分钟" else "等待 Debian 启动",
+                            phase = Phase.BOOTING, installPercent = null,
+                            progress = if (it.software) "正在启动 Debian" else "等待 Debian 启动",
                             diskCapacity = if (it.software) it.diskCapacity else it.diskGiB,
                             softwareCapacity = if (it.software) it.softwareDiskGiB else it.softwareCapacity
                         )
@@ -565,6 +572,8 @@ class HostController(
         if (foreground && state.activeGuest) display.requestFrame(force, state.workstation)
     }
 
+    internal fun frameDelay(): Long = display.interval(current.value.software)
+
     fun desktopInput(command: String) {
         if (!foreground || !current.value.activeGuest || command.length !in 1..96) return
         val delivered = display.input("X", command)
@@ -587,9 +596,8 @@ class HostController(
         if (foreground && current.value.workstation) display.view(mode)
     }
 
-    internal fun launchApp(id: String) {
-        if (foreground && current.value.workstation && id in desktopApplications) display.input("APP", id)
-    }
+    internal fun launchApp(id: String): Boolean =
+        foreground && current.value.workstation && id in desktopApplications && display.input("APP", id)
 
     internal fun requestWindows() {
         if (foreground && current.value.workstation) display.input("WINDOWS")
@@ -618,7 +626,7 @@ class HostController(
         enableBridge(false)
         network?.close()
         exchange.reset()
-        current.update { it.copy(phase = Phase.STOPPING, progress = "正在停止") }
+        current.update { it.copy(phase = Phase.STOPPING, progress = "正在停止", installPercent = null) }
         timeout?.cancel()
         if (state.activeGuest) {
             val stopping = session

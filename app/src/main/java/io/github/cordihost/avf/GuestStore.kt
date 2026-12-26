@@ -71,8 +71,12 @@ internal class GuestStore(
         val image = GuestImage.parse(manifest)
         val disk = existing("root.img")
         val current = diskCapacity()
+        val total = image.files.sumOf { it.packedSize }
         if (disk == null) {
-            check(root.usableSpace > 2L * 1024 * 1024 * 1024) { "请至少留出 2 GiB 空间" }
+            val packed = image.files.last().packedSha256 != null
+            val required = if (packed) maxOf(2 * RuntimePolicy.GIB, total + 256L * 1024 * 1024)
+                else 2 * RuntimePolicy.GIB
+            check(root.usableSpace >= required) { "首次部署空间不足，建议预留 3 GiB 以上" }
         }
         // Keep the matching kernel and modules for an existing persistent root.
         val version = existing("boot.version")?.readText()
@@ -81,15 +85,16 @@ internal class GuestStore(
                 "已有系统缺少引导文件，磁盘已保留"
             }
         } else {
+            var finished = 0L
+            var last = -1L
             for (entry in image.files) {
                 if (entry.name == "root.img") {
                     replace("boot.version") { it.write(image.kernelVersion.toByteArray()) }
                 }
-                var last = -1L
                 replace(entry.name) { output ->
                     GZIPInputStream(context.assets.open("guest/${entry.name}.chz"), 128 * 1024).use { input ->
                         unpackSparse(input, output, entry) { bytes ->
-                            val percent = bytes * 100 / entry.size
+                            val percent = ((finished + bytes) * 100 / total).coerceAtMost(99)
                             if (percent != last) {
                                 last = percent
                                 progress("${entry.name} $percent")
@@ -97,7 +102,9 @@ internal class GuestStore(
                         }
                     }
                 }
+                finished += entry.packedSize
             }
+            progress("root.img 100")
         }
         // Never shrink a disk. Growth is sparse and the guest expands the
         // mounted ext4 filesystem on boot, including after an interrupted boot.

@@ -9,6 +9,7 @@ import io.github.cordihost.terminal.Packet
 import java.nio.ByteBuffer
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,6 +56,13 @@ internal fun decodeWindows(source: String): List<DesktopWindow> {
 }
 
 internal const val DESKTOP_TEXT_LIMIT = 8192
+/** Avoid waking the emulated CPU at typing speed on a static desktop. */
+internal fun frameInterval(unchanged: Int, software: Boolean): Long = when {
+    unchanged >= 30 -> 320L
+    unchanged >= 10 -> 145L
+    software -> 78L
+    else -> 50L
+}
 internal val desktopApplications = setOf(
     "files", "share", "editor", "images", "terminal", "software", "archive", "tasks", "calculator", "apps"
 )
@@ -89,8 +97,10 @@ internal class DesktopLink(
     private val clients = MutableStateFlow<List<DesktopWindow>>(emptyList())
     val windows = clients.asStateFlow()
     private var frameAt = 0L
+    private var differential = false
     private val waiting = AtomicBoolean()
     private val needsFull = AtomicBoolean(true)
+    private val unchanged = AtomicInteger()
     private val random = SecureRandom()
     private class ClipboardRead(val token: ByteArray, val result: CompletableDeferred<String?>)
     private val pending = AtomicReference<ClipboardRead?>()
@@ -104,12 +114,19 @@ internal class DesktopLink(
         picture.value = null
         clients.value = emptyList()
         waiting.set(false)
+        unchanged.set(0)
         needsFull.set(true)
     }
 
+    fun interval(software: Boolean): Long = frameInterval(unchanged.get(), software)
+
     fun requestFrame(force: Boolean, modern: Boolean) {
         val now = SystemClock.elapsedRealtime()
-        if (force) needsFull.set(true)
+        differential = modern
+        if (force) {
+            needsFull.set(true)
+            unchanged.set(0)
+        }
         if (waiting.get() && now - frameAt < 12000) return
         if (waiting.getAndSet(true)) needsFull.set(true)
         frameAt = now
@@ -127,6 +144,12 @@ internal class DesktopLink(
     fun input(kind: String, arg: String = ""): Boolean {
         val sent = send(ConsoleCodec.guest(kind, arg.toByteArray()))
         if (!sent && !arg.startsWith("move ")) error("桌面通道繁忙，请重试")
+        // If polling has slowed down, enqueue a fresh sample behind the
+        // first user input. Subsequent moves still share one in-flight frame.
+        if (sent && kind != "WINDOWS" && arg != "reset" && kind != "VIEW" &&
+            unchanged.getAndSet(0) >= 10 && picture.value != null) {
+            requestFrame(force = false, modern = differential)
+        }
         return sent
     }
 
@@ -166,8 +189,9 @@ internal class DesktopLink(
                     error(packet.text().take(160))
                 } else if (body.isNotEmpty()) {
                     picture.value = decode(body, packet.type == "PATCH")
+                    unchanged.set(0)
                     if (packet.type == "JPEG") error(null)
-                }
+                } else unchanged.incrementAndGet()
             } catch (_: Exception) {
                 needsFull.set(true)
                 error("画面不完整，正在请求完整帧")

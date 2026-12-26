@@ -51,8 +51,12 @@ def check_qemu(load):
 with zipfile.ZipFile(sys.argv[1]) as apk:
     names = set(apk.namelist())
     assert not any('preview_test_network' in name for name in names)
-    assert all(b'Lio/github/cordihost/test/LoopbackBrowser;' not in apk.read(name)
-               for name in names if name.endswith('.dex'))
+    for name in names:
+        if name.endswith('.dex'):
+            bytecode = apk.read(name)
+            for fixture in (b'Lio/github/cordihost/test/LoopbackBrowser;',
+                            b'Lio/github/cordihost/GuestConsoleTest$QemuAccess;', b'10.0.2.2'):
+                assert fixture not in bytecode, 'Test fixture in production DEX'
     for name in ['index.html', 'xterm.js', 'xterm.css', 'addon-fit.js', 'console.js',
                  'ca.pem', 'android-tools.json', 'licenses/git-copyright.txt',
                  'licenses/qemu-GPL-2.0.txt', 'licenses/sources.txt']:

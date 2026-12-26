@@ -2,33 +2,69 @@
 
 [![Android 和 Debian 验证](https://github.com/wuyhong715/CordiHost/actions/workflows/host.yml/badge.svg)](https://github.com/wuyhong715/CordiHost/actions/workflows/host.yml)
 
-CordiHost 是独立开发的 Android 图形 Linux 宿主。手机端负责权限、虚拟机、终端和显示。Agent 作为普通 Linux 程序运行，通过内置的 `cordi` 命令或 MCP stdio 调用手机能力。宿主不绑定模型服务，也不预装特定 Agent。
+CordiHost 把一台 Debian 13 电脑装进 Android。手机竖着用手指操作，横过来接键盘和鼠标，打开的文件、窗口和终端都留在同一次会话中。可在虚拟机里安装 Linux 软件、写代码、运行本地服务，也可以把 Codex、Claude Code 等 Agent 作为普通 Linux 程序使用。宿主独立开发，不绑定模型或 Agent。
 
 <p align="center">
-  <a href="docs/workspace.webp"><img src="docs/workspace.webp" width="14%" alt="没有安装 Shizuku 时的本机工作区"></a>
+  <a href="docs/workspace.webp"><img src="docs/workspace.webp" width="14%" alt="CordiHost 工作区"></a>
   <a href="docs/terminal.webp"><img src="docs/terminal.webp" width="14%" alt="ARM64 Debian 终端和中文文件"></a>
-  <a href="docs/desktop.webp"><img src="docs/desktop.webp" width="69%" alt="横屏模式下的 IceWM 和 XTerm"></a>
+  <a href="docs/desktop.webp"><img src="docs/desktop.webp" width="69%" alt="横屏下的 IceWM 和 XTerm"></a>
 </p>
-
-以上是 Android 15 模拟器截图，点图可放大。终端和桌面连接到 QEMU 上运行的 ARM64 Debian，真机 AVF 支持情况仍需在设备上验证。
 
 ## 第一次使用
 
-1. 从 [GitHub Actions](https://github.com/wuyhong715/CordiHost/actions/workflows/host.yml) 中选择一次成功运行，在 Artifacts 下载 `CordiHost-debug`。解压后安装 `CordiHost.apk`。目前提供调试签名测试包。**不同运行的签名可能不同。换包前先导出本机 HOME 与 Debian 的重要文件。**
-2. 如需独立 Linux 内核，先安装并启动 [Shizuku](https://shizuku.rikka.app/zh-hans/guide/setup/)。CordiHost 首次在前台连接到运行中的 Shizuku 时会自动申请一次授权。确认弹窗后会检测系统权限和 AVF。拒绝后可手动重试，禁止再次询问时可在 Shizuku 的应用管理里恢复。
-3. 在工作区选择运行方式。默认的「自动」优先尝试 AVF。若环境不满足条件，或来宾握手前启动失败，会显示原因并提供本机终端。选择「仅 AVF」会保留失败信息并停止。运行中断不会把未发送的命令转给本机。
-4. 进入 Debian 后可点右上角的显示器图标启动图形桌面。轻触为左键，长按为右键，双指缩放和平移。桌面输入栏支持英文，终端支持 UTF-8。返回终端后图形应用保持运行。
-5. 终端顶栏的文件夹图标可导入和导出文件。要把项目目录交给 Agent，在底栏点连接图标进入「Agent 与目录」。Debian 和本机各有独立的 `~/Share`。
-6. 使用停止按钮结束会话。虚拟机会先请求来宾关机，超过 10 秒才显示强制停止的选项。强制停止可能损坏磁盘。
+1. 选择一次成功的 [GitHub Actions 构建](https://github.com/wuyhong715/CordiHost/actions/workflows/host.yml)，在 Artifacts 下载 `CordiHost-debug`。解压后安装 `CordiHost.apk`。目前提供调试签名测试包。**各次构建的签名可能不同，换包前请先从旧应用导出重要文件。**
+2. 如果手机支持自定义 AVF，先启动 [Shizuku](https://shizuku.rikka.app/zh-hans/guide/setup/)。CordiHost 首次在前台连接到运行中的 Shizuku 时会申请一次授权。拒绝后可手动重试，禁止再次询问时可在 Shizuku 的应用管理里恢复。
+3. 默认「自动」优先用 AVF。若首页显示「本机终端」，想用完整桌面可点「使用 Debian 桌面」或「软件模拟」。该模式直接在手机上模拟 ARM64，无需下载额外镜像或授予调试权限。安装 APK 后，建议再留出至少 3 GiB，安装大型软件需要更多空间。
+4. 选定 Debian 后，点「启动桌面」、任一应用图标或「启动到终端」。第一次要部署和校验系统盘，之后直接开机。软件模拟尤其耗时，首次启动及大型应用加载可能需要几分钟。终端顶栏的显示器可返回桌面。
+5. 按返回键从桌面回到终端，再回到工作区。这样切换不会关闭程序。要结束会话，请先保存文档，点停止按钮并等待 Debian 关机。超过 10 秒才提供强制停止，强制中断可能损坏磁盘。
 
-| 项目 | 自托管 AVF | 本机兼容终端 |
-| --- | --- | --- |
-| 条件 | Android 15+、ARM64 内核、允许自定义非保护虚拟机、Shizuku v13+ | Android 9+、ARM64 或 x86_64、较新的 Android System WebView |
-| 系统 | Debian 13、独立 Linux 内核、可写 ext4 | 共享 Android 内核，应用 UID 下运行 Android 版 BusyBox 与原生 PTY |
-| 终端 | Bash、Git、Python 3、venv、APT、SSH 客户端、rsync、tmux、C/C++ 构建工具 | ash、Git、curl、ripgrep、vi、awk、tar 等工具，BusyBox 加载失败时改用系统 Shell，也可打开已安装的 Termux 和 Termux:X11 |
-| 桌面 | 按需启动 Xvfb、IceWM、XTerm，1024 × 640，软件渲染 | 内置终端不提供图形服务器 |
-| 存储 | 默认 16 GiB 稀疏盘，按写入分配手机空间 | 应用私有 HOME，卸载即删除 |
-| 权限 | 通过经用户授权的 Shizuku UserService 调用系统 vm | 无需 Shizuku、Root 或 ADB |
+| 运行方式 | 设备和权限 | 可用环境 | 数据位置 |
+| --- | --- | --- | --- |
+| 自托管 AVF | Android 15+、ARM64 内核、允许自定义非保护虚拟机、经用户授权的 Shizuku v13+ | 硬件虚拟化，独立内核、完整 Debian 桌面和终端 | `/data/local/tmp` 的独立实例目录 |
+| 软件模拟 | Android 9+、ARM64 或 x86_64，无需 Shizuku、Root 或 ADB | 随 APK 的 QEMU TCG，在本机运行同一份 Debian，速度和耗电受手机性能影响 | 应用私有空间的独立虚拟盘 |
+| 本机 | Android 9+、ARM64 或 x86_64，无需额外权限 | 共享 Android 内核，原生 PTY、BusyBox、Git、curl、ripgrep、vi 等，另有 Termux 和 Termux:X11 入口 | 应用私有 HOME |
+
+三种环境互相独立。**自动模式不会擅自启动耗电较高的软件模拟。** AVF 不可用或在握手前启动失败时可使用本机终端。选择「仅 AVF」会保留失败信息并停止。运行中断不会把命令转发给其他环境。内置终端需要较新的 Android System WebView。
+
+## 桌面和应用
+
+<p align="center">
+  <a href="docs/files.webp"><img src="docs/files.webp" width="48%" alt="Thunar 文件管理器与 XTerm"></a>
+  <a href="docs/editor.webp"><img src="docs/editor.webp" width="48%" alt="Mousepad 中文桌面"></a>
+  <a href="docs/images.webp"><img src="docs/images.webp" width="48%" alt="Ristretto 打开青岚图片"></a>
+  <a href="docs/software.webp"><img src="docs/software.webp" width="48%" alt="中文软件中心"></a>
+</p>
+
+上面四张图来自真正启动的 ARM64 Debian。带 Android 状态栏的图片来自 Android 15 模拟器。点击图片可放大。测试使用 QEMU，真机 AVF 和不同品牌的键鼠兼容性需在对应设备上验证。
+
+- **文件和文字**　「文件」打开 Thunar，左侧「手机共享」指向 `~/Share`。用 Android 工具栏的文件夹按钮导入文件，在 Thunar 中双击打开，使用 Mousepad 编辑并保存，再用文件交换导出。文档只在你主动操作时与手机传输。
+- **图片**　「图片」打开 Ristretto 和随系统附带的青岚示例。看自己的图片可先导入 `~/Share`，从 Thunar 打开。桌面应用菜单还提供压缩包、计算器和任务管理器。
+- **打开和切换**　竖屏底部有五个常用入口。顶栏的方格按钮打开更多应用，叠窗按钮按标题切换现有窗口。「全部应用」可查找系统中安装了桌面入口的程序。全屏时按返回键或点顶部按钮恢复工具栏。
+- **终端**　桌面内的 XTerm 和 Android 终端标签分别运行。内置终端最多同时开 8 个 PTY，`Ctrl+Shift+T` 新建，`Ctrl+Tab` 和 `Ctrl+Shift+Tab` 切换。关闭 Debian 的最后一个标签仍可继续用桌面。本机模式关闭最后一个标签会结束会话。
+- **开发**　Debian 预装 Bash、Git、Python 3、venv、APT、SSH 客户端、rsync、tmux 和 C/C++ 构建工具。Debian 使用轻量初始化程序和 D-Bus 会话，依赖完整 systemd 系统服务、GPU 或特定硬件的软件可能无法使用。
+
+### 触屏、键鼠和中文
+
+| 操作 | 用法 |
+| --- | --- |
+| 直接触屏 | 轻点左键，长按后松开为右键。按住拖动选中文字或移动窗口。双指滚动，捏合缩放，放大后双指平移。 |
+| 触控板 | 在「桌面设置」切换。单指移动指针，轻点左键，长按右键，双击并按住拖动。 |
+| 外接键鼠 | 直接用鼠标左右键、中键、拖拽和滚轮。点进桌面后可用键盘打字和按组合键，Android 保留的快捷键仍由系统处理。两种触摸模式下均可随时切回键鼠。 |
+| 手机键盘 | 点目标输入框，再点顶栏键盘。中文完成组词后点「发送」，点 ↵ 会额外回车。可用方向键、Esc、Tab 和 Ctrl 组合键。中文通过 Linux 剪贴板粘贴，会更改其中的内容。 |
+| 剪贴板 | 在「桌面设置 → 剪贴板」选择方向，核对预览后确认。手机和 Linux 之间不会自动同步。每次最多 8 KiB 普通文本，向 Shell 粘贴换行可能执行命令。 |
+| 屏幕 | 自动适应横竖屏，也可从八种分辨率中选择，最高 1920 × 1080。分辨率越高，帧传输量和耗电通常越高。 |
+
+### 安装软件
+
+在联网的 Debian 中打开「软件中心」。可搜索精选的 13 款软件，例如 Geany、Firefox ESR 和 LibreOffice Writer。点安装后先核对软件包名称，确认后在新终端查看下载量、依赖和安装进度。遇到 APT 确认提示，按屏幕指示操作。安装完成按回车回到软件中心。
+
+要找其他包，切到「软件源」，首次使用点「更新索引」，再输入至少两个字符的包名前缀，点「查找」。每次最多列出 32 项。精选软件可从界面单独移除，保留依赖。其他包可在终端管理。例如试装 `tree` 并列出主目录。
+
+```sh
+sudo apt update
+sudo apt install tree
+tree -L 1 ~
+```
 
 ## 资源和网络
 
@@ -41,8 +77,8 @@ CordiHost 是独立开发的 Android 图形 Linux 宿主。手机端负责权限
 
 停止会话后，从工作区右上角进入「环境设置」。以下配置只影响 Debian，原生终端直接使用 Android 的网络和资源。
 
-- 内存提供 1 至 32 GiB 档位，默认 1.5 GiB，界面按手机物理内存筛选。CPU 默认匹配宿主，也可选单核。如果已授权的系统 `vm` 工具能解析并校验 `cpu_count=N`，设置中还可按宿主处理器数量指定核数。在来宾中用 `nproc` 和 `free -h` 检查实际资源。AVF 和厂商策略决定实际可用资源，请为 Android 和其他应用保留足够内存。
-- 首次启动从 APK 解压 4 GiB 的稀疏镜像，再按设置扩容，至少需预留 2 GiB 实际空间。可选容量从 4 GiB 到 1 TiB。新版来宾在启动时扩展 ext4，已有磁盘只能增大。文件系统元数据也占空间，虚拟容量不代表手机剩余空间。用 `df -Th /` 检查来宾，用 `cordi status` 查看手机余量。
+- 内存提供 1 至 32 GiB 档位，默认 1.5 GiB，界面按手机物理内存筛选。AVF 的 CPU 默认匹配宿主，也可选单核。软件模拟可选 1 到 4 核，受设备处理器数量限制。双核及以下设备默认模拟 1 核，其他设备默认 2 核。如果已授权的系统 `vm` 工具能解析并校验 `cpu_count=N`，设置中还可按宿主处理器数量指定核数。在来宾中用 `nproc` 和 `free -h` 检查实际资源。AVF 和厂商策略决定实际可用资源，请为 Android 和其他应用保留足够内存。
+- 首次从 APK 解压初始容量为 4 GiB 的稀疏系统盘，默认扩到 16 GiB。AVF 和软件模拟分别保存容量与 CPU 配置，共用内存和网络设置。可选容量从 4 GiB 到 1 TiB。新版来宾在启动时扩展 ext4，已有磁盘只能增大。文件系统元数据也占空间，虚拟容量不代表手机剩余空间。用 `df -Th /` 检查来宾，用 `cordi status` 查看手机余量。
 - **公网**是新安装的默认值。来宾的 `cordi0` 是虚拟机内部的 TUN，TCP、UDP 经控制台转给手机应用进程，默认 DNS 请求交给 Android 系统解析器。普通客户端可直接联网。手机端不解密 TLS。默认不转发到手机内网、环回和链路本地地址，不提供完整 ICMP 或公网入站。网络延迟和吞吐受手机网络、控制台和用户态转发限制。
 - 默认虚拟 DNS 地址为 `198.18.0.2`，来宾可通过 UDP 或 TCP 查询。Android 仍按当前系统策略解析域名。在环境设置或 `cordi status` 的 `publicTraffic` 中可以查看当前会话的公网收发量和系统 DNS 查询次数。收发量按转发的 TCP、UDP 数据统计，不包括手机预览、系统解析器流量和 IP 协议开销，实际计费以运营商为准。
 - **仅 HTTPS** 提供 `127.0.0.1:3128` 上的 CONNECT 代理，仅允许公网域名的 TCP 443。APT 已预配置，其他程序需支持 `HTTPS_PROXY`。**离线**关闭来宾外网。升级时沿用之前的网络选择，三种模式均可手动映射来宾本地服务。
@@ -63,8 +99,8 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory ~/preview &
 
 ## 在手机上确认自托管 AVF
 
-1. 先启动 Shizuku，打开 CordiHost 并批准授权。在工作区选「仅 AVF」。看到「可尝试启动」说明设备通过初步检测，首次解压前建议预留 2 GiB 以上空间。
-2. 点「启动虚拟机」，等到终端标题显示「Debian 13」。运行下面三条命令，检查架构、发行版和根文件系统。预期分别包含 `aarch64`、`Debian GNU/Linux 13` 和 `ext4`。
+1. 先启动 Shizuku，打开 CordiHost 并批准授权。在工作区选「仅 AVF」。看到「可尝试启动」说明设备通过初步检测，首次解压前建议预留 3 GiB 以上空间。
+2. 点「启动到终端」，等到终端标题显示「Debian 13」。运行下面三条命令，检查架构、发行版和根文件系统。预期分别包含 `aarch64`、`Debian GNU/Linux 13` 和 `ext4`。
 
    ```sh
    uname -srm
@@ -113,11 +149,11 @@ cordi preview 8000
 - 新版来宾与本机取消原有 32 MiB 单文件限制，文件按块传输，目录按名称每页最多 64 项。新版来宾与宿主之间用 SHA-256 校验文件。`cordi ls d1` 返回 `next` 时用 `cordi ls d1 '上页最后一个文件名'` 继续。`read`、`write` 和 `send` 用于不超过 24 KiB 的 UTF-8 文本，传输二进制或更大文件用 `pull` 和 `push`。
 - 工作区不跟随符号链接，不复制特殊文件、硬链接、Unix 权限或时间戳。单段文件名最多 255 个 UTF-8 字节，路径最多 64 段、3072 字节。需保留 Git 工作树权限或链接时，可先用 tar 将项目打包为普通文件。
 - 同名文件或目录会报错，不会合并覆盖。目录复制中断时保留此前完成的条目。直接导出到系统选择器选定的文档时，取消可能留下不完整文件。可用空间、文档提供方和文件系统本身的限制仍然适用。
-- 原有磁盘不会被 APK 自动替换。旧来宾只提供其原有功能，包括 32 MiB 文件交换与 HTTPS 代理。先导出并核对资料，确认可恢复后再删除旧盘、启动新版来宾并导回数据。仅增大旧磁盘不会更新系统或自动扩展旧版 ext4。
+- 原有磁盘不会被新版 APK 自动替换。0.2.x 来宾保留原来的网络和文件能力，桌面仍为 1024 × 640 和英文输入。更早的 0.1.x 还有 32 MiB 文件交换和 HTTPS 代理等限制。要使用新版系统，先导出并核对资料，确认可恢复后再删除旧盘、启动新版来宾并导回数据。仅增大旧盘不会更新系统，也不会为过旧系统补上 ext4 扩容功能。
 
 ## 接入 Codex、Claude Code 等 Agent
 
-在同一终端中自行安装兼容当前 Linux 架构的 Agent。CLI 和 MCP 通过本地 Unix 套接字调用同一组 13 个工具，没有手机网络上的 MCP 监听端口。MCP 使用标准输入输出，程序为 `cordi`，参数为 `mcp`。在本机终端中要保留 `CORDI_SOCKET` 和工具搜索路径。AVF 的 Debian 可直接用 `/usr/local/bin/cordi`。
+在同一终端中自行安装兼容当前 Linux 架构的 Agent。CLI 和 MCP 通过本地 Unix 套接字调用同一组 13 个工具，没有手机网络上的 MCP 监听端口。MCP 使用标准输入输出，程序为 `cordi`，参数为 `mcp`。在本机终端中要保留 `CORDI_SOCKET` 和工具搜索路径。两种 Debian 运行方式都可直接用 `/usr/local/bin/cordi`。
 
 例如给 Codex 的 `~/.codex/config.toml` 加入以下配置。
 
@@ -144,19 +180,20 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | cordi mcp
 - 系统 Shell 必须能使用 `MANAGE_VIRTUAL_MACHINE` 和 `USE_CUSTOM_VIRTUAL_MACHINE`。仅有 AVF 特性、系统 Linux 终端或 `/dev/kvm` 都不足以判定能启动。仅支持受保护虚拟机的设备无法使用这个自定义内核。请在「环境设置 → 设备诊断」看实际检测结果。
 - 首版选用现成 Shizuku，宿主不保存 ADB 配对密钥。无线调试模式在设备重启后一般需要重新启动 Shizuku。若已启动的 Shizuku 使用 Root 身份，宿主还会要求单独确认。普通应用进程和本机 PTY 保持应用 UID。AVF 控制进程只在检测、磁盘管理或运行虚拟机时绑定，可以在 Shizuku 的应用管理中撤销授权。
 - AIDL 只接受固定的探测、启动、停止、磁盘查询与删除操作。配置文件和可执行路径由服务生成。只读取 APK 内的已校验镜像。终端输入发往来宾串口或本机 PTY，不能用来操作 Shizuku Shell。来宾用户为 `cordi`，允许在虚拟机内使用 `sudo`。
-- Debian 是非保护虚拟机。磁盘位于 `/data/local/tmp/cordihost-<应用UID>-<随机实例ID>/`，目录权限为 0700。有同等调试权限的工具仍可访问，系统清理临时目录也可能删除它。重要资料应另行备份。卸载应用不会自动删除此目录，卸载或更换签名前请先在设置中清理。不同 CI 调试签名可能无法覆盖安装。
+- AVF 使用非保护虚拟机。磁盘位于 `/data/local/tmp/cordihost-<应用UID>-<随机实例ID>/`，目录权限为 0700。有同等调试权限的工具仍可访问，系统清理临时目录也可能删除它。重要资料应另行备份。卸载应用不会自动删除此目录，卸载或更换签名前请先在设置中清理。不同 CI 调试签名可能无法覆盖安装。
+- 软件模拟不需要 Shizuku。QEMU 以应用 UID 启动，关闭模拟网卡、监视器和对外显示服务，通过标准输入输出的 virtio-console 与宿主通信。模拟盘放在应用私有的 `noBackupFilesDir`。**清除应用数据或卸载会删除软件模拟的系统盘和本机 HOME。** 两种 Debian 磁盘之间不会自动同步。
 - 本机兼容环境直接运行 APK 随附的原生工具，不依赖 PRoot。Git 提供内置命令和 HTTPS 传输，未附带 SSH、Perl 与外部 Git 脚本。它没有 Debian 的 glibc 和 apt，也不兼容整个 Termux 软件仓库。只运行可信命令，程序可使用手机网络并读写本应用自己的数据。设置里的网络选项只影响 Debian。
-- 会话使用前台服务。在「环境设置 → 会话通知」可选开启通知，下次启动后可从通知栏返回或停止。应用被强制停止、系统回收或 Shizuku 意外退出仍可能导致中断。图形模式以按需 JPEG 帧传输，适合图形工具和轻量桌面，不支持 GPU 直通。
+- 会话使用前台服务。在「环境设置 → 会话通知」可选开启通知，下次启动后可从通知栏返回或停止。应用被强制停止、系统回收或 Shizuku 意外退出仍可能导致中断。图形模式使用 Xvfb、IceWM 和 XTest，前台按需请求 JPEG 整帧与 PNG/JPEG 变化区域。适合编辑、文件管理和轻量桌面，不提供 GPU 直通、音频转发或公网桌面监听。
 
 ## 开发与验证
 
 工作流位于 [host.yml](.github/workflows/host.yml)。完整构建、APK 打包和设备验收都通过 GitHub Actions 完成。本地只做定向编译和测试，Gradle 选项为 `--no-parallel --max-workers=1`，禁止同时执行多个本地编译任务。
 
 - [guest](guest) 在 ARM64 临时容器中通过 Debian 签名仓库构建系统。QEMU 使用与 Android 相同的内核、initramfs、启动参数和 virtio-console，检查架构、PTY、尺寸变更、桌面键鼠和关机。已验收的镜像按来宾源码哈希缓存。
-- [app](app/src/main) 用 Kotlin、Compose、AIDL 和离线 xterm.js 构建。APK 中的 `.chz` 是 gzip 数据，专用扩展名避免 Android 构建工具自动展开。CI 检查归档中的真实文件和哈希。首启动流式解压并校验 SHA-256，跳过零块分配，完成后才替换目标文件。
-- [native/pty.c](native/pty.c) 通过 NDK 编译为独立进程。兼容终端与 AVF 使用独立输入通道。旧会话的输入、命令行和图形内容不写入诊断日志。
-- [设备验收](app/src/androidTest) 在一次性 Android 模拟器中检查终端渲染、应用 UID、会话重建、本机 Git 操作、资源选择、启动失败降级和稀疏盘解压与复用。联合测试仅在测试包中将 VM 控制端替换为 QEMU，验证 Android 与真实 ARM64 Debian 之间的控制台、DNS、直接 HTTPS、代理和图形输入。单独测试 APK 中的 WebView 用另一个应用 UID 打开映射的来宾网页，交付包不含测试浏览器。
-- 两种后端均往返传输 33 MiB 加 11 字节的测试文件并比较 SHA-256。系统目录选择器只对 CI 创建的临时项目确认授权。验收覆盖只读限制、重新授权、递归复制、中文 MCP 读取、拒绝覆盖、撤权、分享确认与取消。工作流还会在宿主之外核对导出的文件、关机后数据与 ext4 文件系统。**模拟器测试不能证明某台手机的 AVF、SELinux 或厂商策略允许创建虚拟机。**
+- [app](app/src/main) 用 Kotlin、Compose、AIDL 和离线 xterm.js 构建。APK 中的 `.chz` 是 gzip 数据，专用扩展名避免 Android 构建工具自动展开。CI 检查归档中的真实文件和哈希。初始系统盘采用 Android sparse v1 的 RAW 与 DONT_CARE 数据块。首次部署时流式校验编码内容的 SHA-256、逻辑长度和数据块边界，跳过零块，仅在写入成功后替换目标文件。CI 另用 AOSP `simg2img` 还原 APK 中的磁盘，比对原始 SHA-256 后引导 Linux。
+- [native/pty.c](native/pty.c) 通过 NDK 编译为独立进程。兼容终端与 Debian 使用独立输入通道。旧会话的输入、命令行和图形内容不写入诊断日志。
+- [设备验收](app/src/androidTest) 在一次性 Android 模拟器中检查终端渲染、应用 UID、会话重建、本机 Git 操作、资源选择、启动失败降级和稀疏盘解压与复用。`console` 组通过测试专用控制端连接运行器上的 ARM64 Debian，验证 DNS、直接 HTTPS、代理、触屏和键鼠事件、中文编辑与保存、应用切换、剪贴板与 APT 安装。`software` 组直接启动交付 APK 内的 QEMU，检查无 Shizuku 环境中的开机、桌面、正常关机和持久盘复用。单独测试 APK 中的 WebView 用另一个应用 UID 打开映射的来宾网页，交付包不含测试浏览器。
+- 本机终端和联合测试中的 Debian 均往返传输 33 MiB 加 11 字节的测试文件并比较 SHA-256。系统目录选择器只对 CI 创建的临时项目确认授权。验收覆盖只读限制、重新授权、递归复制、中文 MCP 读取、拒绝覆盖、撤权、分享确认与取消。工作流还会在宿主之外核对导出的文件、关机后数据与 ext4 文件系统。**模拟器测试不能证明某台手机的 AVF、SELinux 或厂商策略允许创建虚拟机。**
 
 ## 参考资料
 

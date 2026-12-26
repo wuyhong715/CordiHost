@@ -46,7 +46,9 @@ internal fun CordiHost(host: HostController, share: IncomingShare? = null, consu
     var confirmation by rememberSaveable { mutableStateOf<Confirmation?>(null) }
     var openRun by rememberSaveable { mutableLongStateOf(-1L) }
     var startDesktop by rememberSaveable { mutableStateOf(false) }
-    val launch = { desktop: Boolean ->
+    var appToOpen by rememberSaveable { mutableStateOf<String?>(null) }
+    val launch = { desktop: Boolean, app: String? ->
+        appToOpen = app
         if (state.phase == Phase.ACTIVE) {
             page = if (desktop && state.activeGuest) Page.DESKTOP else Page.TERMINAL
         } else {
@@ -58,6 +60,7 @@ internal fun CordiHost(host: HostController, share: IncomingShare? = null, consu
     var agentReturn by rememberSaveable { mutableStateOf(Page.HOME) }
     val agent = { agentReturn = page; page = Page.AGENT }
     val back = {
+        if (page == Page.DESKTOP) appToOpen = null
         page = when (page) {
             Page.DESKTOP -> Page.TERMINAL
             Page.AGENT -> agentReturn
@@ -71,7 +74,10 @@ internal fun CordiHost(host: HostController, share: IncomingShare? = null, consu
             page = if (startDesktop && state.activeGuest) Page.DESKTOP else Page.TERMINAL
             startDesktop = false
         }
-        if (!state.busy) startDesktop = false
+        if (!state.busy || state.backend == Backend.NATIVE) {
+            startDesktop = false
+            appToOpen = null
+        }
         if (!state.activeGuest && page == Page.DESKTOP) page = if (state.busy) Page.TERMINAL else Page.HOME
         if (!state.busy && state.runId == 0L && page == Page.TERMINAL) page = Page.HOME
     }
@@ -91,7 +97,7 @@ internal fun CordiHost(host: HostController, share: IncomingShare? = null, consu
                 )
                 Page.TERMINAL -> TerminalPanel(state, host, back, { page = Page.DESKTOP }, stop, agent)
                 Page.AGENT -> AgentScreen(host, state, back)
-                Page.DESKTOP -> DesktopPanel(state, host, back)
+                Page.DESKTOP -> DesktopPanel(state, host, back, appToOpen) { appToOpen = null }
             }
         }
         if (confirmation == null) RequestDialogs(state, host, share, consumed) { page = Page.TERMINAL }
@@ -134,7 +140,7 @@ internal fun CordiHost(host: HostController, share: IncomingShare? = null, consu
 
 @Composable
 private fun Home(
-    state: HostState, host: HostController, settings: () -> Unit, launch: (Boolean) -> Unit,
+    state: HostState, host: HostController, settings: () -> Unit, launch: (Boolean, String?) -> Unit,
     stop: () -> Unit, allowRoot: () -> Unit, agent: () -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -152,9 +158,10 @@ private fun Home(
             }
             val workspace = @Composable {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    RuntimeCard(state, launch, stop)
-                    if (state.workstation) {
-                        AppDock { id -> launch(true); host.launchApp(id) }
+                    RuntimeCard(state, { launch(it, null) }, stop)
+                    if (state.workstation || (!state.busy && !state.deleting &&
+                            (state.selection == Backend.AVF || state.selection == Backend.SOFTWARE))) {
+                        AppDock { id -> launch(true, id) }
                     }
                     Choice(
                         Preference.entries, state.preference, {
@@ -277,10 +284,9 @@ private fun RuntimeCard(state: HostState, launch: (Boolean) -> Unit, stop: () ->
             .border(1.dp, Color(0xFF35534D), RoundedCornerShape(26.dp))
     ) {
         val small = maxWidth < 315.dp
-        Layers(
-            Modifier.width(if (small) 109.dp else 151.dp).aspectRatio(180f / 166f)
-                .align(Alignment.TopEnd).offset(x = if (small) 6.dp else 2.dp, y = 10.dp)
-        )
+        val illustration = Modifier.width(if (small) 109.dp else 151.dp).aspectRatio(180f / 166f)
+            .align(Alignment.TopEnd).offset(x = if (small) 6.dp else 2.dp, y = 10.dp)
+        if (guest) Computer(illustration) else Layers(illustration)
         Column(Modifier.fillMaxWidth().padding(if (small) 17.dp else 22.dp)) {
             Indicator(status, if (active) Mint else Color(0xFFB4CCC6))
             Spacer(Modifier.height(15.dp))
@@ -307,6 +313,11 @@ private fun RuntimeCard(state: HostState, launch: (Boolean) -> Unit, stop: () ->
                     else -> "共享 Android 内核  ·  应用权限运行"
                 }, color = Color(0xFFC3D6D3), fontSize = 13.sp, lineHeight = 20.sp
             )
+            state.installPercent?.let { done ->
+                Spacer(Modifier.height(14.dp))
+                LinearProgressIndicator(progress = { done / 100f }, modifier = Modifier.fillMaxWidth(),
+                    color = Mint, trackColor = Line)
+            }
             Spacer(Modifier.height(17.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
@@ -327,6 +338,12 @@ private fun RuntimeCard(state: HostState, launch: (Boolean) -> Unit, stop: () ->
                     IconAction(Glyph.Stop, "停止会话", stop,
                         Modifier.size(54.dp).background(Color(0xFF384747), RoundedCornerShape(15.dp)), Alert)
                 }
+            }
+            if (guest && state.busy && !active && state.phase != Phase.STOPPING) {
+                Text(if (state.installPercent != null)
+                    "首次启动需要解压和校验系统，下次将直接使用这块磁盘。"
+                    else if (state.software) "正在用手机处理器模拟 ARM64，启动可能需要几分钟。" else "正在等待 Linux 控制台就绪。",
+                    Modifier.padding(top = 12.dp), color = Muted, fontSize = 13.sp, lineHeight = 20.sp)
             }
             if (guest && backend != null && (active || !state.busy)) {
                 TextButton({ launch(false) }, Modifier.fillMaxWidth().padding(top = 6.dp),

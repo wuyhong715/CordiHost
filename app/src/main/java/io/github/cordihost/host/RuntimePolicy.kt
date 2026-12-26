@@ -23,6 +23,10 @@ object RuntimePolicy {
     const val GIB = 1024L * 1024 * 1024
     const val MATCH_HOST = 0
 
+    /** On a dual-core phone two TCG workers can crowd out Android input,
+     * especially while a virtual keyboard or the WebView is starting. */
+    fun defaultSoftwareCpus(processors: Int): Int = if (processors <= 2) 1 else 2
+
     /** The two original values work across AVF revisions. Fixed counts
      * above one require a newer vm parser and enough host processors. */
     fun topology(count: Int, fixedLimit: Int): String {
