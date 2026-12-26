@@ -1,0 +1,24 @@
+#!/bin/sh
+# Both IceWM and the Android dock use the same set of application IDs.
+set -eu
+[ "$#" -eq 1 ] || exit 2
+export LANG=zh_CN.UTF-8 LANGUAGE=zh_CN LC_MESSAGES=zh_CN.UTF-8
+export XDG_MENU_PREFIX=xfce- NO_AT_BRIDGE=1
+cd "$HOME"
+case "$1" in
+    files)      exec /usr/bin/thunar "$HOME" ;;
+    share)      mkdir -p Share; exec /usr/bin/thunar "$HOME/Share" ;;
+    editor)     exec /usr/bin/mousepad ;;
+    images)
+        if [ -f "Pictures/青岚.png" ]; then
+            exec /usr/bin/ristretto "$HOME/Pictures/青岚.png"
+        fi
+        exec /usr/bin/ristretto ;;
+    archive)    exec /usr/bin/xarchiver ;;
+    tasks)      exec /usr/bin/xfce4-taskmanager ;;
+    calculator) exec /usr/bin/galculator ;;
+    apps)       exec /usr/bin/xfce4-appfinder ;;
+    software)   exec /usr/local/bin/cordi-software ;;
+    terminal)   exec /usr/bin/xterm -geometry 68x22 -title 'CordiHost  /  Debian' ;;
+    *)          printf '未知应用\n' >&2; exit 2 ;;
+esac

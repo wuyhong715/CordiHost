@@ -1,0 +1,521 @@
+"""A local X11 workstation for the unprivileged Debian user.
+
+The display, applications, PTYs and Android foreground service all have
+separate lifetimes. No network display listener is needed. A single worker
+owns the X connection, so launching a GUI or encoding a frame does not stop
+the serial protocol from processing keystrokes, network ACKs or shutdown.
+"""
+from collections import deque
+import io
+import json
+import os
+import select
+import struct
+import subprocess
+import threading
+import time
+import unicodedata
+
+MODES = ((1024, 640), (720, 1024), (800, 600), (1280, 800), (1600, 900), (1920, 1080))
+APPS = frozenset('files share editor images archive tasks calculator apps software terminal'.split())
+COMMANDS = (b'FRAME', b'VIEW', b'X', b'APP', b'WINDOWS', b'FOCUS', b'TEXT', b'SUBMIT', b'CLIPREAD')
+CLIP_LIMIT = 8192
+DEVNULL = subprocess.DEVNULL
+
+
+def region(rectangles, width, height):
+    """Intersect the union of damage bounds with the current root window."""
+    left, top, right, bottom = width, height, 0, 0
+    for x, y, w, h in rectangles:
+        if w <= 0 or h <= 0 or x >= width or y >= height or x+w <= 0 or y+h <= 0:
+            continue
+        left, top = min(left, max(0, x)), min(top, max(0, y))
+        right, bottom = max(right, min(width, x+w)), max(bottom, min(height, y+h))
+    if left < right and top < bottom:
+        return left, top, right - left, bottom - top
+
+
+def encode(picture, lossless):
+    data = io.BytesIO()
+    if lossless:
+        picture.save(data, 'PNG', compress_level=1)
+        return data.getvalue()
+    # Worst-case photos or a full screen of noise must fit the 2 MiB
+    # base64 line limit. Always send a complete, decodable image.
+    for quality in (86, 72, 54, 28):
+        data.seek(0)
+        data.truncate()
+        picture.save(data, 'JPEG', quality=quality, subsampling=0 if quality == 86 else 2)
+        if data.tell() <= 1500000:
+            return data.getvalue()
+    raise ValueError('画面过大，请降低分辨率')
+
+
+def clean_title(value):
+    return ''.join(ch for ch in value if unicodedata.category(ch)[0] != 'C')[:96].strip()
+
+
+def read_clipboard():
+    """Bound the wait and amount read even for a non-cooperative client."""
+    child = subprocess.Popen(['xclip', '-selection', 'clipboard', '-out', '-target', 'UTF8_STRING'],
+                             stdin=DEVNULL, stdout=subprocess.PIPE, stderr=DEVNULL)
+    try:
+        result = bytearray()
+        end = time.monotonic() + 4
+        while time.monotonic() < end:
+            if not select.select([child.stdout], [], [], max(0, end-time.monotonic()))[0]:
+                break
+            block = os.read(child.stdout.fileno(), CLIP_LIMIT + 1 - len(result))
+            if not block:
+                if child.wait(timeout=1) != 0:
+                    raise ValueError('Linux 剪贴板没有可用文本')
+                value = result.decode('utf-8')
+                if '\0' in value:
+                    raise ValueError('仅可复制普通文本')
+                return bytes(result)
+            result.extend(block)
+            if len(result) > CLIP_LIMIT:
+                raise ValueError('剪贴板文本超过 8 KiB')
+        raise ValueError('读取 Linux 剪贴板超时')
+    finally:
+        child.stdout.close()
+        if child.poll() is None:
+            child.kill()
+        child.wait()
+
+
+class ClipboardOwner(threading.Thread):
+    """Serve a single UTF-8 clipboard value on its own X connection.
+
+    Selection conversion is asynchronous, even across a display.sync().
+    The next key (in particular Return) must follow SelectionNotify. Keep
+    the selection available for subsequent pastes until another app copies.
+    """
+    def __init__(self, text):
+        super().__init__(name='ime-selection', daemon=True)
+        self.text = text
+        self.ready = threading.Event()
+        self.served = threading.Event()
+        self.closed = threading.Event()
+        self.start()
+
+    def run(self):
+        from Xlib import display, X, Xatom, protocol
+        link = display.Display()
+        try:
+            win = link.screen().root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+            selection, targets, utf8, plain, text = map(link.intern_atom, (
+                'CLIPBOARD', 'TARGETS', 'UTF8_STRING', 'text/plain;charset=utf-8', 'TEXT'))
+            win.set_selection_owner(selection, X.CurrentTime)
+            if link.get_selection_owner(selection) != win:
+                return
+            self.ready.set()
+            while not self.closed.is_set():
+                if not link.pending_events() and not select.select([link.fileno()], [], [], 0.2)[0]:
+                    continue
+                event = link.next_event()
+                if event.type == X.SelectionClear:
+                    return
+                if event.type != X.SelectionRequest or event.selection != selection:
+                    continue
+                prop = event.property or event.target
+                remote = event.requestor
+                transfer = event.target in (utf8, plain, text)
+                if event.target == targets:
+                    remote.change_property(prop, Xatom.ATOM, 32, [targets, utf8, plain, text])
+                elif transfer:
+                    remote.change_property(prop, plain if event.target == plain else utf8, 8, self.text)
+                else:
+                    prop = X.NONE
+                remote.send_event(protocol.event.SelectionNotify(
+                    time=event.time, requestor=remote, selection=selection,
+                    target=event.target, property=prop))
+                link.sync()
+                if transfer:
+                    self.served.set()
+        finally:
+            link.close()
+
+    def close(self):
+        self.closed.set()
+        self.join(0.5)
+
+
+class Desktop:
+    def __init__(self, emit):
+        self.emit = emit
+        self.processes = []
+        self.display = None
+        self.mode = MODES[0]
+        self.registered = set()
+        self.last_full = 0
+        self.painted = False
+        self.buttons = set()
+        self.damage = None
+        self.selection = None
+        self.condition = threading.Condition()
+        self.requests = deque()
+        self.stopping = threading.Event()
+        self.thread = threading.Thread(target=self._worker, name='linux-desktop', daemon=True)
+        self.thread.start()
+
+    def handle(self, kind, payload):
+        if kind not in COMMANDS:
+            return False
+        if len(payload) > (CLIP_LIMIT if kind in (b'TEXT', b'SUBMIT') else 128):
+            return True
+        with self.condition:
+            if self.stopping.is_set():
+                return True
+            if kind == b'X' and payload.startswith(b'move ') and self.requests:
+                prev, data = self.requests[-1]
+                if prev == kind and data.startswith(b'move '):
+                    self.requests.pop()
+            if len(self.requests) >= 256:
+                # Abort an overloaded input batch, never replay stale clicks.
+                self.requests.clear()
+                self.requests.append((b'X', b'reset'))
+                self.emit(b'DESKERR', '桌面输入繁忙，请重试'.encode())
+            self.requests.append((kind, payload))
+            self.condition.notify()
+        return True
+
+    def _worker(self):
+        try:
+            while not self.stopping.is_set():
+                with self.condition:
+                    self.condition.wait_for(lambda: self.requests or self.stopping.is_set(), 5)
+                    if self.stopping.is_set():
+                        break
+                    self.processes = [p for p in self.processes if p.poll() is None]
+                    if not self.requests:
+                        continue
+                    kind, data = self.requests.popleft()
+                try:
+                    self._dispatch(kind, data)
+                except Exception as error:
+                    if self.stopping.is_set():
+                        break
+                    if kind == b'FRAME':
+                        self.painted = False
+                        self.emit(b'ERROR', str(error).encode()[:512])
+                    else:
+                        self.emit(b'DESKERR', str(error).encode()[:512])
+        finally:
+            self._finish()
+
+    def _dispatch(self, kind, data):
+        if kind == b'VIEW':
+            mode = tuple(map(int, data.split()))
+            if mode not in MODES:
+                raise ValueError('不可用的桌面分辨率')
+            if not self.display:
+                self.mode = mode
+            elif mode != self.mode:
+                self.resize(mode)
+        elif kind == b'FRAME':
+            self.open()
+            self.frame(data)
+        elif kind == b'APP':
+            app = data.decode('ascii')
+            if app not in APPS:
+                raise ValueError('未知的应用')
+            self.open()
+            self.spawn('/usr/local/bin/cordi-app', app)
+        elif not self.display:
+            return
+        elif kind == b'X':
+            self.input(data)
+        elif kind in (b'TEXT', b'SUBMIT'):
+            if data:
+                self.text(data)
+            if kind == b'SUBMIT':
+                self.input(b'key Return')
+        elif kind == b'WINDOWS':
+            listing = json.dumps(self.windows(), ensure_ascii=False, separators=(',', ':')).encode()
+            self.emit(b'WINDOWS', listing)
+        elif kind == b'FOCUS':
+            target = int(data)
+            if any(w['id'] == target for w in self.windows()):
+                self.run('wmctrl', '-i', '-a', hex(target))
+            else:
+                raise ValueError('窗口已关闭')
+        elif kind == b'CLIPREAD' and len(data) == 8:
+            self.emit(b'CLIP', data + read_clipboard())
+
+    def spawn(self, *args):
+        self.processes = [p for p in self.processes if p.poll() is None]
+        env = dict(os.environ, LANG='zh_CN.UTF-8', LANGUAGE='zh_CN', LC_NUMERIC='C')
+        child = subprocess.Popen(args, stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL,
+                                 env=env, start_new_session=True)
+        self.processes.append(child)
+        return child
+
+    @staticmethod
+    def run(*args, data=None):
+        return subprocess.run(args, input=data, stdin=DEVNULL if data is None else None,
+                              stdout=DEVNULL, stderr=DEVNULL, check=True, timeout=12)
+
+    def resize(self, mode):
+        w, h = mode
+        name = f'{w}x{h}'
+        if mode not in self.registered:
+            # Xvfb implements RandR but only advertises the initial mode.
+            timing = (w, w+40, w+80, w+160, h, h+3, h+9, h+24)
+            self.run('xrandr', '--newmode', name, f'{(w+160)*(h+24)*60/1e6:.2f}',
+                     *map(str, timing), '-hsync', '+vsync')
+            self.run('xrandr', '--addmode', 'screen', name)
+            self.registered.add(mode)
+        self.release_buttons()
+        self.run('xrandr', '--output', 'screen', '--mode', name)
+        actual = self.root.get_geometry()
+        if (actual.width, actual.height) != mode:
+            raise RuntimeError('X11 未能切换分辨率')
+        self.mode = mode
+        self.painted = False
+        self.waiting = time.monotonic()
+        if self.registered and hasattr(self, 'background') and self.background.poll() is None:
+            self.spawn('icewmbg', '--restart')
+            self._fit_windows(w, h)
+
+    def _fit_windows(self, width, height):
+        # IceWM already moves maximized windows and the taskbar. Some
+        # clients (notably xterm) retain their old size across a rotation.
+        from Xlib import X, error
+        atom = self.display.intern_atom
+        maximized = {atom('_NET_WM_STATE_MAXIMIZED_' + axis) for axis in ('HORZ', 'VERT')}
+        for item in self.windows():
+            try:
+                win = self.display.create_resource_object('window', item['id'])
+                state = win.get_property(atom('_NET_WM_STATE'), X.AnyPropertyType, 0, 32)
+                if state and maximized.intersection(state.value):
+                    continue
+                bounds = win.get_geometry()
+                pos = self.root.translate_coords(win, 0, 0)
+                w, h = min(width-12, bounds.width), min(height-90, bounds.height)
+                x = max(0, min(pos.x-2, width-w-6))
+                y = max(0, min(pos.y-38, height-h-84))
+                if (bounds.width, bounds.height) != (w, h) or pos.x+w > width or pos.y+h > height-42:
+                    self.run('wmctrl', '-ir', hex(item['id']), '-e', f'0,{x},{y},{w},{h}')
+            except (error.XError, subprocess.SubprocessError):
+                continue  # The application may have closed during resize.
+
+    def open(self):
+        if self.display:
+            return
+        from Xlib import display
+        try:
+            address = os.environ['DBUS_SESSION_BUS_ADDRESS']
+            self.spawn('dbus-daemon', '--session', '--address=' + address, '--nofork', '--nopidfile')
+            screen = os.environ['DISPLAY']
+            server = self.spawn('Xvfb', screen, '-screen', '0', '1920x1200x24',
+                                '-nolisten', 'tcp', '-noreset')
+            until = time.monotonic() + 35
+            while server.poll() is None and time.monotonic() < until and not self.stopping.is_set():
+                try:
+                    self.display = display.Display(screen)
+                    break
+                except Exception:
+                    self.stopping.wait(0.08)
+            if not self.display:
+                raise RuntimeError('X11 启动失败')
+            self.root = self.display.screen().root
+            self.resize(self.mode)
+            self.damage = None
+            if self.display.has_extension('DAMAGE'):
+                from Xlib.ext import damage
+                self.display.damage_query_version()
+                self.damage = self.root.damage_create(damage.DamageReportBoundingBox)
+            resources = os.path.expanduser('~/.Xresources')
+            if os.path.isfile(resources):
+                self.run('xrdb', '-nocpp', '-merge', resources)
+            self.spawn('icewm')
+            self.background = self.spawn('icewmbg', '--image=' + os.path.expanduser('~/.icewm/themes/Cordi/wall.png'))
+            # The main graphical shell is independent of the PTY tabs.
+            geometry = '62x21+12+58' if self.mode[0] <= 800 else '72x21+78+58'
+            self.spawn('xterm', '-geometry', geometry, '-fa', 'DejaVu Sans Mono', '-fs', '13',
+                       '-fg', '#e7faf4', '-bg', '#10202a', '-title', 'CordiHost  /  Debian')
+        except Exception:
+            self._finish()
+            raise
+
+    def close(self):
+        self.stopping.set()
+        with self.condition:
+            self.condition.notify()
+        self.thread.join(4)
+
+    def _finish(self):
+        self.registered.clear()
+        self.buttons.clear()
+        if self.selection:
+            self.selection.close()
+            self.selection = None
+        if self.display:
+            try:
+                self.display.close()
+            except Exception:
+                pass
+            self.display = None
+        for process in reversed(self.processes):
+            if process.poll() is None:
+                process.terminate()
+        for process in self.processes:
+            try:
+                process.wait(timeout=0.4)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        self.processes.clear()
+
+    def _damage_bounds(self):
+        if self.damage is None:
+            return (0, 0, *self.mode)
+        self.display.sync()
+        bounds = []
+        for _ in range(self.display.pending_events()):
+            event = self.display.next_event()
+            if getattr(event, 'damage', None) == self.damage:
+                rect = event.area
+                bounds.append((rect.x, rect.y, rect.width, rect.height))
+        if bounds:
+            # Subtract BEFORE GetImage. Later draws either appear in this
+            # sample or produce a notification for the following sample.
+            self.display.damage_subtract(self.damage)
+        return region(bounds, *self.mode)
+
+    def frame(self, request):
+        from PIL import Image
+        from Xlib import X
+        now = time.monotonic()
+        area = self._damage_bounds()
+        if request != b'diff' or not self.painted or now-self.last_full >= 18:
+            area = (0, 0, *self.mode)
+        if not area:
+            self.emit(b'JPEG', b'')
+            return
+        x, y, w, h = area
+        raw = self.root.get_image(x, y, w, h, X.ZPixmap, 0xffffffff).data
+        image = Image.frombytes('RGB', (w, h), raw, 'raw', 'BGRX')
+        if not self.painted and all(hi-lo < 40 for lo, hi in image.getextrema()):
+            if now-self.waiting > 60:
+                raise RuntimeError('桌面尚未绘制，请重新连接')
+            self.emit(b'JPEG', b'')
+            return
+        if (w, h) == self.mode:
+            self.last_full = now
+            self.emit(b'JPEG', encode(image, False))
+            self.painted = True
+        else:
+            # Small edits, selections and the blinking caret are lossless.
+            header = struct.pack('!4H', *self.mode, x, y)
+            self.emit(b'PATCH', header + encode(image, w*h <= 150000))
+
+    def windows(self):
+        from Xlib import X
+        def prop(win, name, count):
+            value = win.get_property(self.display.intern_atom(name), X.AnyPropertyType, 0, count)
+            return value.value if value else None
+
+        active = prop(self.root, '_NET_ACTIVE_WINDOW', 1)
+        ids = prop(self.root, '_NET_CLIENT_LIST_STACKING', 256)
+        items = []
+        if ids is not None:
+            for wid in reversed(ids):
+                try:
+                    win = self.display.create_resource_object('window', wid)
+                    title = prop(win, '_NET_WM_NAME', 128)
+                    label = clean_title(title.decode('utf-8', 'replace') if title else win.get_wm_name() or '')
+                    if label:
+                        cls = (win.get_wm_class() or ('', ''))[-1]
+                        items.append(dict(id=wid, title=label, program=clean_title(cls)[:48],
+                                          active=bool(active and active[0] == wid)))
+                except Exception:
+                    continue  # Window disappeared between the two queries.
+                if len(items) >= 24:
+                    break
+        return items
+
+    def release_buttons(self):
+        if self.display and self.buttons:
+            from Xlib import X
+            from Xlib.ext import xtest
+            for button in self.buttons:
+                xtest.fake_input(self.display, X.ButtonRelease, button)
+            self.buttons.clear()
+            self.display.flush()
+
+    def pointer(self, action, x, y, button):
+        from Xlib import X
+        from Xlib.ext import xtest
+        if not (0 <= x < self.mode[0] and 0 <= y < self.mode[1] and 1 <= button <= 7):
+            return
+        xtest.fake_input(self.display, X.MotionNotify, x=x, y=y)
+        if action in ('down', 'click'):
+            xtest.fake_input(self.display, X.ButtonPress, button)
+            self.buttons.add(button)
+        if action in ('up', 'click'):
+            xtest.fake_input(self.display, X.ButtonRelease, button)
+            self.buttons.discard(button)
+
+    def key(self, name, mask=0):
+        from Xlib import X, XK
+        from Xlib.ext import xtest
+        symbol = ord(name) if len(name) == 1 else XK.string_to_keysym(name)
+        code = self.display.keysym_to_keycode(symbol)
+        if not code or not 0 <= mask <= 15:
+            return
+        if self.display.keycode_to_keysym(code, 1) == symbol:
+            mask |= 1
+        modifiers = [self.display.keysym_to_keycode(key) for i, key in enumerate(
+            (XK.XK_Shift_L, XK.XK_Control_L, XK.XK_Alt_L, XK.XK_Super_L)) if mask & (1 << i)]
+        for mod in modifiers:
+            xtest.fake_input(self.display, X.KeyPress, mod)
+        xtest.fake_input(self.display, X.KeyPress, code)
+        xtest.fake_input(self.display, X.KeyRelease, code)
+        for mod in reversed(modifiers):
+            xtest.fake_input(self.display, X.KeyRelease, mod)
+
+    def input(self, command):
+        action, *values = command.decode('ascii').split()
+        if action in ('down', 'move', 'up', 'click'):
+            self.pointer(action, *map(int, values))
+        elif action == 'reset':
+            self.release_buttons()
+        elif action == 'key':
+            self.key(*values)
+        elif action == 'chord':
+            mask, name = values
+            self.key(name, int(mask))
+        self.display.flush()
+
+    def text(self, data):
+        text = data.decode('utf-8')
+        if not text or '\0' in text or len(data) > CLIP_LIMIT:
+            raise ValueError('粘贴内容无效')
+        if len(text) <= 192 and all(' ' <= c <= '~' for c in text):
+            for char in text:
+                self.key('space' if char == ' ' else char)
+        else:
+            # Clipboard paste handles multi-codepoint IME commits, emoji
+            # and non-Latin scripts. No text is included in process arguments.
+            focus = self.display.get_input_focus().focus
+            term = False
+            for _ in range(8):
+                if not hasattr(focus, 'get_wm_class') or focus == self.root:
+                    break
+                classes = focus.get_wm_class()
+                if classes:
+                    term = any(v.lower() in ('xterm', 'uxterm') for v in classes)
+                    break
+                focus = focus.query_tree().parent
+            if self.selection:
+                self.selection.close()
+            self.selection = ClipboardOwner(data)
+            if not self.selection.ready.wait(4):
+                raise ValueError('Linux 剪贴板尚未就绪')
+            self.key('v', 3 if term else 2)
+            self.display.flush()
+            if not self.selection.served.wait(5):
+                raise ValueError('请先点击目标输入框，未能确认粘贴')
+        self.display.flush()

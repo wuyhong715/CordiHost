@@ -30,7 +30,7 @@ jobs:
           key: cordi-debian-v1-${{ hashFiles('guest/**') }}
           path: |
             dist/guest/
-            dist/desktop.png
+            dist/*.png
       - name: Build Linux with Debian archive signature verification
         if: steps.guest.outputs.cache-hit != 'true'
         run: |
@@ -59,7 +59,7 @@ jobs:
         with:
           # Keep visual evidence when a later input assertion fails.
           name: linux-desktop
-          path: dist/desktop.png
+          path: dist/*.png
           if-no-files-found: error
 
   checks:

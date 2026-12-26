@@ -1,23 +1,15 @@
 #!/usr/bin/python3
-"""One local hvc0 session. No Android commands or guest agent."""
+"""Dispatch the user session over hvc0, independent of any one terminal."""
 import base64
-import fcntl
 import importlib.util
 import threading
-import io
 import os
-import pty
 import pwd
 import select
-import signal
-import struct
-import subprocess
 import termios
-import time
 import tty
 
 PREFIX = b'CH1 '
-WIDTH, HEIGHT = 1024, 640
 MAX_LINE = 128 * 1024
 WRITE_LOCK = threading.Lock()
 
@@ -32,6 +24,8 @@ def bundled(name):
 network = bundled('cordi_network')
 exchange = bundled('cordi_exchange')
 agents = bundled('cordi_agent')
+terminals = bundled('cordi_terminals')
+displays = bundled('cordi_desktop')
 
 
 def write_all(fd, data):
@@ -56,138 +50,34 @@ def configure_session():
         HOME=user.pw_dir, SHELL=user.pw_shell, USER=user.pw_name, LOGNAME=user.pw_name,
         PATH='/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin',
         LANG='C.UTF-8', TERM='xterm-256color', DISPLAY=':0', XDG_RUNTIME_DIR='/run/user/1000',
+        DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/1000/bus', NO_AT_BRIDGE='1',
     )
     if not os.path.exists('/run/cordi-public'):
         os.environ.update(HTTPS_PROXY='http://127.0.0.1:3128', https_proxy='http://127.0.0.1:3128')
     os.chdir(user.pw_dir)
 
 
-class Desktop:
-    """Pull frames only while the Android display tab is visible."""
-
-    def __init__(self):
-        self.processes = []
-        self.display = None
-        self.last = None
-        self.waiting = 0
-
-    def spawn(self, *args):
-        self.processes.append(subprocess.Popen(
-            args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        ))
-
-    def open(self):
-        from Xlib import display
-        if self.display:
-            return
-        self.spawn('Xvfb', ':0', '-screen', '0', f'{WIDTH}x{HEIGHT}x24',
-                   '-nolisten', 'tcp', '-noreset', '-ac')
-        for _ in range(200):
-            try:
-                self.display = display.Display(':0')
-                break
-            except Exception:
-                time.sleep(0.05)
-        if not self.display:
-            self.close()
-            raise RuntimeError('X server did not start')
-        self.root = self.display.screen().root
-        self.spawn('icewm')
-        self.spawn('icewmbg', '--image=/home/cordi/.icewm/themes/Cordi/wall.png')
-        self.spawn('xterm', '-geometry', '76x23+78+58', '-fa', 'DejaVu Sans Mono', '-fs', '13',
-                   '-fg', '#e7faf4', '-bg', '#10202a', '-title', 'CordiHost  /  Debian')
-        self.last = None
-        self.waiting = time.monotonic()
-
-    def close(self):
-        if self.display:
-            self.display.close()
-            self.display = None
-        for process in reversed(self.processes):
-            if process.poll() is None:
-                process.terminate()
-        self.processes.clear()
-        self.last = None
-
-    def frame(self, force):
-        from PIL import Image
-        from Xlib import X
-        self.open()
-        raw = self.root.get_image(0, 0, WIDTH, HEIGHT, X.ZPixmap, 0xffffffff).data
-        if not force and raw == self.last:
-            return b''
-        picture = Image.frombytes('RGB', (WIDTH, HEIGHT), raw, 'raw', 'BGRX')
-        # Xvfb comes up before IceWM and its clients. Keep the Android loading
-        # indicator until the desktop has actually painted something.
-        if self.last is None and all(high - low < 64 for low, high in picture.getextrema()):
-            if time.monotonic() - self.waiting > 45:
-                raise RuntimeError('X11 desktop has not drawn a window')
-            return b''
-        self.last = raw
-        buf = io.BytesIO()
-        picture.save(buf, 'JPEG', quality=82, subsampling=0)
-        return buf.getvalue()
-
-    def input(self, command):
-        from Xlib import X, XK
-        from Xlib.ext import xtest
-        if not self.display:
-            return
-        action, *values = command.decode('ascii').split()
-        if action in ('down', 'move', 'up', 'click'):
-            x, y, button = map(int, values)
-            if 0 <= x < WIDTH and 0 <= y < HEIGHT and 1 <= button <= 5:
-                xtest.fake_input(self.display, X.MotionNotify, x=x, y=y)
-                if action in ('down', 'click'):
-                    xtest.fake_input(self.display, X.ButtonPress, button)
-                if action in ('up', 'click'):
-                    xtest.fake_input(self.display, X.ButtonRelease, button)
-        elif action == 'key':
-            (name,) = values
-            symbol = ord(name) if len(name) == 1 else XK.string_to_keysym(name)
-            code = self.display.keysym_to_keycode(symbol)
-            if code:
-                shift = self.display.keycode_to_keysym(code, 1) == symbol
-                modifier = self.display.keysym_to_keycode(XK.XK_Shift_L)
-                if shift:
-                    xtest.fake_input(self.display, X.KeyPress, modifier)
-                xtest.fake_input(self.display, X.KeyPress, code)
-                xtest.fake_input(self.display, X.KeyRelease, code)
-                if shift:
-                    xtest.fake_input(self.display, X.KeyRelease, modifier)
-        self.display.sync()
-
-
 def session(serial):
     configure_session()
-    child, master = pty.fork()
-    if child == 0:
-        os.execv('/bin/bash', ['/bin/bash', '-i'])
-    desktop = Desktop()
+
     def emit(kind, body):
         reply(serial, kind, body)
 
+    tabs = terminals.Terminals(emit)
+    desktop = displays.Desktop(emit)
     proxy = network.Network(emit)
     share = exchange.Share('/home/cordi/Share')
     agent = agents.Agent(emit)
     agent.start()
     buf = bytearray()
-    reply(serial, b'CAPS', b'share-v1 share-v2 public-v1 preview-v1 agent-v1 grow-v1')
+    reply(serial, b'CAPS', b'share-v1 share-v2 public-v1 preview-v1 agent-v1 grow-v1 tabs-v1 surface-v1')
     reply(serial, b'HELLO', b'debian-13 arm64 v1')
     if os.path.exists('/run/cordi-resize-failed'):
         reply(serial, b'WARNING', 'ext4 自动扩容失败，请检查 /run/cordi-resize.log'.encode())
     try:
         while True:
-            ready, _, _ = select.select([serial, master], [], [], 1)
-            if master in ready:
-                try:
-                    data = os.read(master, 4096)
-                except OSError:
-                    return
-                if not data:
-                    return
-                reply(serial, b'OUT', data)
+            ready, writable, _ = select.select([serial, *tabs.readers()], tabs.writers(), [], 0.25)
+            tabs.pump(ready, writable)
             if serial not in ready:
                 continue
             chunk = os.read(serial, 4096)
@@ -201,17 +91,8 @@ def session(serial):
                 try:
                     kind, _, encoded = bytes(line[4:]).partition(b' ')
                     payload = base64.b64decode(encoded, validate=True)
-                    if kind == b'IN':
-                        write_all(master, payload)
-                    elif kind == b'SIZE':
-                        cols, rows = map(int, payload.split())
-                        if 1 <= cols <= 512 and 1 <= rows <= 256:
-                            fcntl.ioctl(master, termios.TIOCSWINSZ,
-                                        struct.pack('HHHH', rows, cols, 0, 0))
-                    elif kind == b'FRAME':
-                        reply(serial, b'JPEG', desktop.frame(payload == b'force'))
-                    elif kind == b'X':
-                        desktop.input(payload)
+                    if tabs.handle(kind, payload) or desktop.handle(kind, payload):
+                        continue
                     elif kind == b'NETWORK' and payload in (b'1', b'public'):
                         public = payload == b'public' and os.path.exists('/run/cordi-public')
                         try:
@@ -237,11 +118,7 @@ def session(serial):
         proxy.close()
         share.close()
         desktop.close()
-        os.close(master)
-        try:
-            os.kill(child, signal.SIGHUP)
-        except ProcessLookupError:
-            pass
+        tabs.close()
         reply(serial, b'BYE')
 
 

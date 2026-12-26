@@ -1,1 +1,4 @@
-prog "Terminal" xterm xterm -fa "DejaVu Sans Mono" -fs 13 -fg "#e7faf4" -bg "#10202a"
+prog "文件管理器" cordi-files /usr/local/bin/cordi-app files
+prog "文本编辑器" cordi-editor /usr/local/bin/cordi-app editor
+prog "终端" cordi-terminal /usr/local/bin/cordi-app terminal
+prog "软件中心" cordi-software /usr/local/bin/cordi-app software

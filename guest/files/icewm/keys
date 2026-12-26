@@ -1,0 +1,6 @@
+key "Ctrl+Alt+t" /usr/local/bin/cordi-app terminal
+key "Ctrl+Alt+e" /usr/local/bin/cordi-app files
+key "Ctrl+Alt+m" /usr/local/bin/cordi-app editor
+key "Ctrl+Alt+a" /usr/local/bin/cordi-app apps
+key "Ctrl+Alt+p" /usr/local/bin/cordi-app tasks
+key "Alt+F2" /usr/local/bin/cordi-app apps

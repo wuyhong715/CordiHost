@@ -1,4 +1,12 @@
-prog "Terminal" xterm xterm -fa "DejaVu Sans Mono" -fs 13 -fg "#e7faf4" -bg "#10202a"
-prog "Text editor" xedit xedit
-prog "Clock" xclock xclock
-prog "Calculator" xcalc xcalc
+prog "所有应用" cordi-apps /usr/local/bin/cordi-app apps
+prog "软件中心" cordi-software /usr/local/bin/cordi-app software
+separator
+prog "文件管理器" cordi-files /usr/local/bin/cordi-app files
+prog "手机共享目录" cordi-share /usr/local/bin/cordi-app share
+prog "文本编辑器" cordi-editor /usr/local/bin/cordi-app editor
+prog "终端" cordi-terminal /usr/local/bin/cordi-app terminal
+separator
+prog "图片查看器" cordi-images /usr/local/bin/cordi-app images
+prog "压缩包管理" cordi-archive /usr/local/bin/cordi-app archive
+prog "计算器" cordi-calculator /usr/local/bin/cordi-app calculator
+prog "任务管理器" cordi-tasks /usr/local/bin/cordi-app tasks

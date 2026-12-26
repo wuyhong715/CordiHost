@@ -1,28 +1,47 @@
 Look=pixmap
 RolloverButtonsSupported=1
 TitleButtonsSupported="xim"
+DesktopBackgroundColor="#122A36"
 DesktopBackgroundImage="wall.png"
-TitleBarHeight=31
+DesktopBackgroundScaled=1
+DesktopBackgroundCenter=0
+TitleBarHeight=36
 TitleButtonsRight="xmi"
 TitleButtonsLeft=""
 BorderSizeX=2
 BorderSizeY=2
+SmallIconSize=28
+LargeIconSize=36
+MenuIconSize=28
 ColorActiveTitleBar="#234351"
 ColorNormalTitleBar="#26383F"
 ColorActiveTitleBarText="#E2F5F0"
 ColorNormalTitleBarText="#95A8AA"
 ColorActiveBorder="#234351"
 ColorNormalBorder="#26383F"
-ColorNormalButton="#234351"
+ColorNormalButton="#213741"
+ColorNormalButtonText="#BDD9DF"
+ColorActiveButton="#315B61"
+ColorActiveButtonText="#E5FFFF"
 ColorDefaultTaskBar="#102129"
 ColorNormalTaskBarApp="#102129"
 ColorNormalTaskBarAppText="#A5C4C1"
 ColorActiveTaskBarApp="#234351"
 ColorActiveTaskBarAppText="#D3F9E8"
+ColorMinimizedTaskBarApp="#12282E"
+ColorMinimizedTaskBarAppText="#A5C4C1"
 ColorNormalMenu="#192E37"
 ColorActiveMenuItem="#366B6E"
 ColorNormalMenuItemText="#E4F6F3"
 ColorActiveMenuItemText="#FFFFFF"
+ColorActiveWorkspaceButton="#234351"
+ColorActiveWorkspaceButtonText="#D3F9E8"
+ColorNormalWorkspaceButton="#102129"
+ColorNormalWorkspaceButtonText="#A5C4C1"
 ColorClock="#102129"
 ColorClockText="#8EE0C4"
-TitleFontNameXft="DejaVu Sans:size=10:bold"
+TitleFontNameXft="DejaVu Sans:size=11:bold,WenQuanYi Micro Hei:size=11"
+MenuFontNameXft="DejaVu Sans:size=12,WenQuanYi Micro Hei:size=12"
+ActiveTaskBarFontNameXft="DejaVu Sans:size=10:bold,WenQuanYi Micro Hei:size=10"
+NormalTaskBarFontNameXft="DejaVu Sans:size=10,WenQuanYi Micro Hei:size=10"
+ClockFontNameXft="DejaVu Sans Mono:size=11"

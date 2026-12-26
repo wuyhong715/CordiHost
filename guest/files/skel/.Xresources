@@ -1,0 +1,21 @@
+Xft.dpi: 96
+Xft.antialias: 1
+Xft.hintstyle: hintslight
+XTerm*faceName: DejaVu Sans Mono
+XTerm*faceNameDoublesize: WenQuanYi Micro Hei Mono
+XTerm*faceSize: 12
+XTerm*utf8: 2
+XTerm*locale: true
+XTerm*foreground: #e7faf4
+XTerm*background: #10202a
+XTerm*highlightColor: #2c6664
+XTerm*highlightTextColor: #ffffff
+XTerm*cursorColor: #8ce8c7
+XTerm*saveLines: 5000
+XTerm*scrollBar: false
+XTerm*visualBell: true
+XTerm*internalBorder: 8
+XTerm*metaSendsEscape: true
+XTerm*VT100.Translations: #override \n\
+    Ctrl Shift <Key>v: insert-selection(CLIPBOARD) \n\
+    Ctrl Shift <Key>c: copy-selection(CLIPBOARD)

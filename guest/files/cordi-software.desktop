@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=CordiHost Software
+Name[zh_CN]=软件中心
+Comment=Manage optional Debian applications
+Comment[zh_CN]=安装和移除 Debian 应用
+Exec=/usr/local/bin/cordi-app software
+Icon=system-software-install
+Terminal=false
+Categories=Settings;PackageManager;

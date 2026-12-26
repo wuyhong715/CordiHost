@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Test the exact kernel, initrd, disk and bidirectional hvc0 used in the app."""
 import base64
+import json
 import os
 from pathlib import Path
 import select
@@ -52,7 +53,7 @@ def receive(tag, timeout=120):
             continue
         kind, _, payload = bytes(line[4:]).partition(b' ')
         decoded = base64.b64decode(payload)
-        if kind in (b'ERROR', b'WARNING'):
+        if kind in (b'ERROR', b'WARNING', b'DESKERR', b'TABFAIL', b'TABWARN'):
             raise RuntimeError(decoded)
         if kind == tag:
             return decoded
@@ -67,9 +68,73 @@ def expect_output(marker):
     raise AssertionError(output[-600:])
 
 
+def windows_until(predicate, timeout=80):
+    end = time.monotonic() + timeout
+    while True:
+        send(b'WINDOWS')
+        items = json.loads(receive(b'WINDOWS', 30))
+        for win in items:
+            if predicate(win):
+                return win
+        if time.monotonic() > end:
+            raise AssertionError(('window not found', items))
+        time.sleep(0.4)
+
+
+def capture(name, size):
+    send(b'FRAME', b'force')
+    data = receive(b'JPEG', 60)
+    assert data
+    im = Image.open(BytesIO(data))
+    assert im.size == size, (name, im.size)
+    assert ImageStat.Stat(im).stddev[0] > 5
+    im.save(out / (name+'.png'))
+    print('Captured', name, im.size, flush=True)
+
+
+def verify_workstation():
+    xterm = windows_until(lambda w: w['program'].lower() == 'xterm')
+    send(b'FOCUS', str(xterm['id']).encode())
+    windows_until(lambda w: w['active'] and w['id'] == xterm['id'])
+    send(b'SUBMIT', "echo '中文输入正常' > /tmp/ime".encode())
+    send(b'IN', ("for i in {1..30}; do test -s /tmp/ime && break; sleep 1; done; "
+                 "test \"$(cat /tmp/ime)\" = 中文输入正常 && echo IME-''PASS\r").encode())
+    expect_output(b'IME-PASS')
+    send(b'CLIPREAD', b'clip-tst')
+    assert receive(b'CLIP').startswith(b'clip-tst' + "echo '中文输入正常'".encode())
+    print('CJK input, ordered Return and clipboard passed', flush=True)
+    send(b'VIEW', b'1280 800')
+    time.sleep(1)
+    capture('wide', (1280, 800))
+    # All launches go through the same protocol and command table as the
+    # Android app. Confirm the resulting X11 windows, not just a process ID.
+    for app, match in [
+        ('files', 'thunar'), ('editor', 'mousepad'), ('images', 'ristretto'),
+        ('calculator', 'galculator'), ('archive', 'xarchiver'),
+        ('tasks', 'taskmanager'), ('software', 'cordisoftware')
+    ]:
+        send(b'APP', app.encode())
+        win = windows_until(lambda w: match in w['program'].lower())
+        print('GUI', app, win['program'], flush=True)
+        time.sleep(1.5)
+        capture('app-'+app, (1280, 800))
+        if app == 'files':
+            send(b'VIEW', b'720 1024')
+            time.sleep(1)
+            capture('portrait', (720, 1024))
+            windows_until(lambda w: w['id'] == win['id'])
+            send(b'VIEW', b'1280 800')
+    send(b'FOCUS', str(xterm['id']).encode())
+    windows_until(lambda w: w['active'] and w['id'] == xterm['id'])
+    time.sleep(1)
+    capture('workstation', (1280, 800))
+    print('Live portrait resize, graphical apps and window switching passed', flush=True)
+
+
 try:
     caps = receive(b'CAPS', 240).split()
-    assert {b'share-v2', b'public-v1', b'preview-v1', b'agent-v1', b'grow-v1'}.issubset(caps)
+    assert {b'share-v2', b'public-v1', b'preview-v1', b'agent-v1', b'grow-v1',
+            b'tabs-v1', b'surface-v1'}.issubset(caps)
     assert receive(b'HELLO') == b'debian-13 arm64 v1'
     send(b'SIZE', b'95 32')
     send(b'IN', b"printf 'guest=%s,%s,%s!\\n' \"$(id -un)\" \"$(uname -m)\" \"$(stty size)\"\r")
@@ -80,6 +145,21 @@ try:
             break
     assert b'guest=cordi,aarch64,32 95!' in output, output
     print('PTY, input, resize, user and architecture passed', flush=True)
+    second = struct.pack('!I', 2)
+    send(b'TABOPEN', second)
+    assert receive(b'TABOK') == second
+    send(b'TABSIZE', second + b'121 36')
+    send(b'TABIN', second + b"cd /tmp; printf 'pane=%s!\\n' \"$(stty size)\"\r")
+    pane = bytearray()
+    while b'pane=36 121!' not in pane:
+        data = receive(b'TABOUT', 40)
+        assert data[:4] == second
+        pane.extend(data[4:])
+    send(b'TABCLOSE', second)
+    assert receive(b'TABEND') == second
+    send(b'IN', b"test \"$PWD\" = /home/cordi && test \"$(stty size)\" = '32 95' && echo TABS-''OK\r")
+    expect_output(b'TABS-OK')
+    print('Independent guest PTYs and close passed', flush=True)
     send(b'IN', b"test $(df -B1 --output=size / | tail -1) -gt 13500000000 && echo EXPANDED-''EXT4\r")
     expect_output(b'EXPANDED-EXT4')
     print('Online ext4 expansion from 4 to 16 GiB passed', flush=True)
@@ -137,6 +217,11 @@ try:
             break
     assert b'pointer 320 241' in output, output
     print('Desktop and touch coordinates passed', flush=True)
+    verify_workstation()
+    send(b'IN', b'exit\r')
+    assert receive(b'TABEND') == struct.pack('!I', 1)
+    windows_until(lambda w: w['program'].lower() == 'xterm')
+    print('Desktop survived last terminal exit', flush=True)
     send(b'STOP')
     receive(b'BYE')
     assert qemu.wait(timeout=40) == 0

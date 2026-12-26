@@ -10,11 +10,16 @@ apt-get -o Acquire::Retries=3 update
 apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
     mmdebstrap e2fsprogs ca-certificates python3 file initramfs-tools-core gzip curl gcc libc6-dev
 packages=(
-    linux-image-arm64 initramfs-tools busybox-static kmod e2fsprogs
+    linux-image-arm64 initramfs-tools busybox-static kmod e2fsprogs util-linux
     bash ca-certificates sudo tini procps iproute2 less nano curl git openssh-client rsync tmux
     python3-venv unzip build-essential pkg-config
-    python3 python3-pil python3-xlib xvfb x11-xserver-utils xterm icewm
-    xfonts-base fonts-dejavu-core fonts-wqy-microhei x11-apps
+    python3 python3-pil python3-xlib python3-gi gir1.2-gtk-3.0
+    xvfb x11-xserver-utils x11-utils xterm icewm xclip xdotool wmctrl
+    xfonts-base fonts-dejavu-core fonts-wqy-microhei x11-apps locales
+    dbus-x11 xfconf libgarcon-common xdg-user-dirs xdg-utils desktop-file-utils
+    shared-mime-info adwaita-icon-theme adwaita-icon-theme-legacy librsvg2-common
+    thunar thunar-archive-plugin gvfs mousepad ristretto tumbler galculator
+    xfce4-appfinder xfce4-taskmanager xarchiver zip bzip2 xz-utils 7zip
 )
 mmdebstrap --mode=root --variant=minbase --aptopt='Acquire::Retries "3"' \
     --aptopt='APT::Install-Recommends "false"' \
@@ -41,7 +46,29 @@ install -m 755 /tmp/hev "$root/usr/local/sbin/hev-socks5-tunnel"
 install -D -m 644 /src/hev-socks5-tunnel.LICENSE "$root/usr/share/doc/hev-socks5-tunnel/copyright"
 cp /src/files/network.py "$root/usr/local/lib/cordi_network.py"
 cp /src/files/exchange.py "$root/usr/local/lib/cordi_exchange.py"
-mkdir -m 700 "$root/etc/skel/Share"
+cp /src/files/terminals.py "$root/usr/local/lib/cordi_terminals.py"
+cp /src/files/desktop.py "$root/usr/local/lib/cordi_desktop.py"
+install -m 755 /src/files/cordi-app "$root/usr/local/bin/cordi-app"
+install -m 755 /src/files/software.py "$root/usr/local/bin/cordi-software"
+install -D -m 644 /src/files/cordi-software.desktop "$root/usr/local/share/applications/cordi-software.desktop"
+cp -r /src/files/skel/. "$root/etc/skel/"
+mkdir -p -m 700 "$root/etc/skel"/{Desktop,Documents,Downloads,Pictures,Projects,Share}
+printf 'zh_CN.UTF-8 UTF-8\n' > "$root/etc/locale.gen"
+chroot "$root" locale-gen
+chroot "$root" /bin/sh -ec '
+    for command in xterm xrandr xrdb xclip xprop xdotool wmctrl setsid dbus-daemon dbus-uuidgen \
+        thunar mousepad ristretto galculator xfce4-appfinder xfce4-taskmanager xarchiver; do
+        command -v "$command" >/dev/null
+    done
+    test -f /etc/xdg/menus/xfce-applications.menu
+    # Thunar and Ristretto request thumbnails over the session bus.
+    service=/usr/share/dbus-1/services/org.xfce.Tumbler.Thumbnailer1.service
+    grep -Fxq "Name=org.freedesktop.thumbnails.Thumbnailer1" "$service"
+    test -x "$(sed -n "s/^Exec=//p" "$service")"
+    desktop-file-validate /usr/local/share/applications/cordi-software.desktop
+    update-desktop-database /usr/local/share/applications
+'
+chroot "$root" python3 -I -c 'import gi, locale; gi.require_version("Gtk", "3.0"); locale.setlocale(locale.LC_ALL, "zh_CN.UTF-8")'
 echo 'Acquire::https::Proxy "http://127.0.0.1:3128";' > "$root/etc/apt/apt.conf.d/90cordihost"
 cp /src/files/cordi-init "$root/usr/local/sbin/"
 cp /src/files/bridge.py "$root/usr/local/sbin/cordi-bridge"
@@ -50,6 +77,7 @@ cp /src/files/bashrc "$root/etc/skel/.bashrc"
 cp -r /src/files/icewm "$root/etc/skel/.icewm"
 cp /src/theme.py "$root/tmp/cordi-theme.py"
 chroot "$root" python3 -I /tmp/cordi-theme.py /etc/skel/.icewm/themes/Cordi
+cp "$root/etc/skel/.icewm/themes/Cordi/wall.png" "$root/etc/skel/Pictures/青岚.png"
 rm "$root/tmp/cordi-theme.py"
 chroot "$root" useradd -m -s /bin/bash cordi
 echo 'cordi ALL=(ALL) NOPASSWD: ALL' > "$root/etc/sudoers.d/cordi"
@@ -57,6 +85,8 @@ chmod 440 "$root/etc/sudoers.d/cordi"
 echo 'cordihost' > "$root/etc/hostname"
 printf '127.0.0.1 localhost\n127.0.1.1 cordihost\n::1 localhost\n' > "$root/etc/hosts"
 : > "$root/etc/machine-id"
+mkdir -p "$root/var/lib/dbus"
+ln -sfn /etc/machine-id "$root/var/lib/dbus/machine-id"
 : > "$root/etc/resolv.conf"
 echo 'LABEL=cordiroot / ext4 defaults,noatime 0 1' > "$root/etc/fstab"
 cat > "$root/etc/apt/sources.list" <<'EOF2'
