@@ -33,6 +33,7 @@ internal class DesktopSurface(context: Context, private val host: HostController
     private var modern = false
     private var pad = false
     private var mouseButtons = 0
+    private var modifiers = 0
     private var last = Pixel(0, 0)
     private var cx = 0f
     private var cy = 0f
@@ -139,10 +140,13 @@ internal class DesktopSurface(context: Context, private val host: HostController
 
     private fun dispatch(action: String, pixel: Pixel, button: Int = 1) {
         last = pixel
-        host.desktopInput("$action ${pixel.x} ${pixel.y} $button")
+        val suffix = if (modifiers != 0 && "pointer-v2" in host.state.value.guestCapabilities &&
+            (action != "move" || dragging || mouseButtons != 0)) " $modifiers" else ""
+        host.desktopInput("$action ${pixel.x} ${pixel.y} $button$suffix")
     }
 
     private fun cancelInput() {
+        modifiers = 0
         if (dragging) dispatch("up", last)
         if (mouseButtons != 0) changeButtons(0, last)
         dragging = false
@@ -198,6 +202,7 @@ internal class DesktopSurface(context: Context, private val host: HostController
 
     private fun mouseEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
+        previousTap = -1000L
         if (action == MotionEvent.ACTION_CANCEL) {
             cancelInput()
             return true
@@ -209,12 +214,16 @@ internal class DesktopSurface(context: Context, private val host: HostController
         }
         cx = p.x.toFloat()
         cy = p.y.toFloat()
+        modifiers = DesktopKeys.pointerModifiers(event.metaState)
         when (action) {
             MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_MOVE ->
                 if (p != last) dispatch("move", p)
             MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE,
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP -> {
-                if (first != null || multi) cancelInput()
+                if (first != null || multi) {
+                    cancelInput()
+                    modifiers = DesktopKeys.pointerModifiers(event.metaState)
+                }
                 requestFocus()
                 // Android can deliver both DOWN/UP and BUTTON_PRESS/RELEASE.
                 // Track the mask so a physical click only reaches X11 once.
@@ -297,9 +306,10 @@ internal class DesktopSurface(context: Context, private val host: HostController
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.mouse()) return mouseEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && mouseButtons != 0) cancelInput()
+        modifiers = DesktopKeys.pointerModifiers(event.metaState)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (mouseButtons != 0) cancelInput()
                 requestFocus()
                 parent?.requestDisallowInterceptTouchEvent(true)
                 moved = false
@@ -309,8 +319,12 @@ internal class DesktopSurface(context: Context, private val host: HostController
                 touchY = event.y
                 startX = touchX
                 startY = touchY
-                padDrag = pad && event.eventTime - previousTap <= ViewConfiguration.getDoubleTapTimeout()
-                first = if (pad) padPixel() else viewport.point(touchX, touchY)
+                val twice = event.eventTime - previousTap in 0L..ViewConfiguration.getDoubleTapTimeout().toLong()
+                previousTap = -1000L
+                padDrag = pad && twice
+                first = if (pad) padPixel() else viewport.point(touchX, touchY)?.let {
+                    if (twice && modifiers == 0) viewport.secondTap(last, it, 9f * density) else it
+                }
                 showCursor = pad
                 invalidate()
             }
@@ -329,7 +343,7 @@ internal class DesktopSurface(context: Context, private val host: HostController
                             dispatch("click", target, 3)
                         } else {
                             performClick()
-                            previousTap = event.eventTime
+                            if (modifiers == 0) previousTap = event.eventTime
                         }
                     }
                 }

@@ -508,22 +508,38 @@ class Desktop:
             self.buttons.clear()
             self.display.flush()
 
-    def pointer(self, action, x, y, button):
+    def modifier_keys(self, mask):
+        if not mask:
+            return ()
+        from Xlib import XK
+        return tuple(self.display.keysym_to_keycode(key) for i, key in enumerate(
+            (XK.XK_Shift_L, XK.XK_Control_L, XK.XK_Alt_L, XK.XK_Super_L)) if mask & (1 << i))
+
+    def pointer(self, action, x, y, button, mask=0):
         from Xlib import X
         from Xlib.ext import xtest
-        if not (0 <= x < self.mode[0] and 0 <= y < self.mode[1] and 1 <= button <= 7):
+        if not (0 <= x < self.mode[0] and 0 <= y < self.mode[1] and 1 <= button <= 7 and 0 <= mask <= 3):
             return
-        # Android often ends a drag at the last MOVE coordinate. A second
-        # XTest motion before release would drag the selection twice.
-        if action != 'up' or (x, y) != self.pointer_position:
-            xtest.fake_input(self.display, X.MotionNotify, x=x, y=y)
-            self.pointer_position = x, y
-        if action in ('down', 'click'):
-            xtest.fake_input(self.display, X.ButtonPress, button)
-            self.buttons.add(button)
-        if action in ('up', 'click'):
-            xtest.fake_input(self.display, X.ButtonRelease, button)
-            self.buttons.discard(button)
+        # Ctrl/Shift are scoped to the event. Unplugging a keyboard or
+        # switching apps mid-drag must never leave a modifier pressed.
+        modifiers = self.modifier_keys(mask)
+        try:
+            for mod in modifiers:
+                xtest.fake_input(self.display, X.KeyPress, mod)
+            # Android often ends a drag at the last MOVE coordinate. A second
+            # XTest motion before release would drag the selection twice.
+            if action != 'up' or (x, y) != self.pointer_position:
+                xtest.fake_input(self.display, X.MotionNotify, x=x, y=y)
+                self.pointer_position = x, y
+            if action in ('down', 'click'):
+                xtest.fake_input(self.display, X.ButtonPress, button)
+                self.buttons.add(button)
+            if action in ('up', 'click'):
+                xtest.fake_input(self.display, X.ButtonRelease, button)
+                self.buttons.discard(button)
+        finally:
+            for mod in reversed(modifiers):
+                xtest.fake_input(self.display, X.KeyRelease, mod)
 
     def key(self, name, mask=0):
         from Xlib import X, XK
@@ -534,8 +550,7 @@ class Desktop:
             return
         if self.display.keycode_to_keysym(code, 1) == symbol:
             mask |= 1
-        modifiers = [self.display.keysym_to_keycode(key) for i, key in enumerate(
-            (XK.XK_Shift_L, XK.XK_Control_L, XK.XK_Alt_L, XK.XK_Super_L)) if mask & (1 << i)]
+        modifiers = self.modifier_keys(mask)
         for mod in modifiers:
             xtest.fake_input(self.display, X.KeyPress, mod)
         xtest.fake_input(self.display, X.KeyPress, code)

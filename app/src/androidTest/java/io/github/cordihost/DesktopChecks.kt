@@ -84,7 +84,7 @@ internal class DesktopChecks(
         }
     }
 
-    private fun mouse(action: Int, pressed: Int, x: Float = 0f, scroll: Float = 0f) {
+    private fun mouse(action: Int, pressed: Int, x: Float = 0f, scroll: Float = 0f, meta: Int = 0) {
         val bounds = surface().fetchSemanticsNode().boundsInWindow
         val props = MotionEvent.PointerProperties().apply {
             id = 0
@@ -98,7 +98,7 @@ internal class DesktopChecks(
             setAxisValue(MotionEvent.AXIS_VSCROLL, scroll)
         }
         val now = SystemClock.uptimeMillis()
-        val motion = MotionEvent.obtain(now, now, action, 1, arrayOf(props), arrayOf(coords), 0,
+        val motion = MotionEvent.obtain(now, now, action, 1, arrayOf(props), arrayOf(coords), meta,
             pressed, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0)
         try {
             compose.runOnUiThread {
@@ -131,11 +131,19 @@ internal class DesktopChecks(
         mouse(MotionEvent.ACTION_UP, 0)
         mouse(MotionEvent.ACTION_SCROLL, 0, scroll = 1f)
         mouse(MotionEvent.ACTION_SCROLL, 0, scroll = -1f)
-        surface().performTouchInput { click(center) }
-        val sequence = "ready +1 -1 +3 -3 +1 drag -1 +3 -3 +2 -2 +4 -4 +5 -5 +1 -1"
-        shell("for i in {1..10}; do test \$(wc -l < /tmp/pointer-events) -ge 17 && break; sleep 1; done; " +
+        mouse(MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_PRIMARY, meta = KeyEvent.META_CTRL_ON)
+        mouse(MotionEvent.ACTION_UP, 0, meta = KeyEvent.META_CTRL_ON)
+        mouse(MotionEvent.ACTION_SCROLL, 0, scroll = 1f, meta = KeyEvent.META_SHIFT_ON)
+        surface().performTouchInput {
+            click(center)
+            advanceEventTime(55)
+            click(center + Offset(5f, 3f))
+        }
+        val sequence = "ready +1 -1 +3 -3 +1 drag -1 +3 -3 +2 -2 +4 -4 +5 -5 C+1 C-1 S+4 S-4 +1 -1 +1 -1"
+        shell("for i in {1..10}; do test \$(wc -l < /tmp/pointer-events) -ge 23 && break; sleep 1; done; " +
             "touch /tmp/pointer-done; until test -e /tmp/pointer-closed; do sleep 0.2; done; " +
             "cat /tmp/pointer-events; test \"\$(xargs </tmp/pointer-events)\" = '$sequence' " +
+            "&& test \$(tail -2 /tmp/pointer-positions | sort -u | wc -l) -eq 1 " +
             "&& echo MOUSE-TOUCH-''PASS", "MOUSE-TOUCH-PASS")
         button("全屏")
         compose.waitForIdle()

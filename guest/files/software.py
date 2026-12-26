@@ -194,7 +194,7 @@ def show():
     message = label('', 'notice')
     message.set_line_wrap(True)
     content.pack_end(message, False, False, 0)
-    ready = '在「所有应用」中启动已装程序，切换「软件源」查找更多软件。'
+    ready = '在「全部应用」中启动已装程序，切换「软件源」查找更多软件。'
 
     installed = set()
     entries = {}

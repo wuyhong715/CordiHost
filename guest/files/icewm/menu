@@ -1,4 +1,4 @@
-prog "所有应用" cordi-apps /usr/local/bin/cordi-app apps
+prog "全部应用" cordi-apps /usr/local/bin/cordi-app apps
 prog "软件中心" cordi-software /usr/local/bin/cordi-app software
 separator
 prog "文件管理器" cordi-files /usr/local/bin/cordi-app files

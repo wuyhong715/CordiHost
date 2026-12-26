@@ -1,5 +1,6 @@
 package io.github.cordihost.ui
 
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 internal data class Pixel(val x: Int, val y: Int)
@@ -60,6 +61,13 @@ internal class DesktopViewport {
         val py = (y - top) / scale
         if (!clamp && (px < 0 || py < 0 || px >= width || py >= height)) return null
         return Pixel(px.roundToInt().coerceIn(0, width - 1), py.roundToInt().coerceIn(0, height - 1))
+    }
+
+    /** Keep two quick fingertip taps on the same small GTK target. Avoid
+     * snapping adjacent buttons when the desktop is scaled down. */
+    fun secondTap(first: Pixel, next: Pixel, tolerance: Float): Pixel {
+        val distance = hypot((first.x - next.x).toFloat(), (first.y - next.y).toFloat())
+        return if (distance <= 16f && distance * scale <= tolerance) first else next
     }
 
     fun reveal(x: Float, y: Float) {

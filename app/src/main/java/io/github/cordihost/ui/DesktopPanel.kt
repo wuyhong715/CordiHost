@@ -311,6 +311,12 @@ private fun DesktopSettings(
                         Text("剪贴板")
                     }
                     Hint("中文输入通过 Linux 剪贴板粘贴，会覆盖其中的文本。高分辨率会增加传输量和耗电。")
+                    HorizontalDivider(color = Line)
+                    Text("外接键盘快捷键", color = TextMain)
+                    Hint("按住 Ctrl + Alt，再按 T 打开终端、E 打开文件、M 编辑文本、A 查看全部应用、P 查看任务。")
+                    if ("pointer-v2" in state.guestCapabilities) {
+                        Hint("按住 Ctrl 点选多个文件，按住 Shift 选择连续文件。部分系统快捷键由 Android 处理。")
+                    }
                 }
                 if (state.bridgeAvailable) {
                     OutlinedButton(agent, Modifier.fillMaxWidth()) {

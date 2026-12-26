@@ -17,6 +17,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DesktopTest {
+    @Test fun directTouchDoubleClicksRespectTheCurrentZoomAndAdjacentTargets() {
+        val v = DesktopViewport()
+        v.layout(360, 600, 720, 1200)
+        val first = Pixel(100, 120)
+        val nearby = Pixel(110, 124)
+        val adjacent = Pixel(120, 120)
+        assertEquals(first, v.secondTap(first, nearby, 9f))
+        assertEquals(adjacent, v.secondTap(first, adjacent, 16f))
+        v.transform(80f, 90f, 0f, 0f, 4f)
+        assertEquals(nearby, v.secondTap(first, nearby, 9f))
+        assertEquals(3, DesktopKeys.pointerModifiers(KeyEvent.META_SHIFT_RIGHT_ON or KeyEvent.META_CTRL_ON))
+        assertEquals(1, DesktopKeys.pointerModifiers(KeyEvent.META_SHIFT_ON))
+        assertEquals(2, DesktopKeys.pointerModifiers(KeyEvent.META_CTRL_LEFT_ON))
+        assertEquals(0, DesktopKeys.pointerModifiers(KeyEvent.META_ALT_ON or KeyEvent.META_META_ON))
+    }
+
     @Test fun textSharedFromAndroidUsesAnOptionalLocalName() {
         assertTrue(textFileName("").matches(Regex("shared-[0-9]+[.]txt")))
         assertEquals("旅行手记.txt", textFileName(" 旅行手记 "))

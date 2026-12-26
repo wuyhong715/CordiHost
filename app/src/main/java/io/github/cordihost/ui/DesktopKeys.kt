@@ -5,6 +5,12 @@ import android.view.KeyEvent
 /** Map Android keys to X11 keysyms, independent of the user's physical layout.
  * Only keys targeting the desktop get this mapping. Android owns system keys. */
 internal object DesktopKeys {
+    fun pointerModifiers(state: Int): Int {
+        val shift = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON or KeyEvent.META_SHIFT_RIGHT_ON
+        val ctrl = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON or KeyEvent.META_CTRL_RIGHT_ON
+        return (if (state and shift != 0) 1 else 0) or (if (state and ctrl != 0) 2 else 0)
+    }
+
     fun command(code: Int, unicode: Int, modifiers: Int, modern: Boolean): String? {
         val symbol = when (code) {
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "Return"

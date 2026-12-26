@@ -59,6 +59,16 @@ class MainActivity : ComponentActivity() {
             KeyboardShortcutInfo("下一个终端", KeyEvent.KEYCODE_TAB, ctrl),
             KeyboardShortcutInfo("上一个终端", KeyEvent.KEYCODE_TAB, both)
         )))
+        if (controller.state.value.workstation) {
+            val desktop = ctrl or KeyEvent.META_ALT_ON
+            data.add(KeyboardShortcutGroup("CordiHost · Debian 桌面", listOf(
+                KeyboardShortcutInfo("桌面终端", KeyEvent.KEYCODE_T, desktop),
+                KeyboardShortcutInfo("文件管理器", KeyEvent.KEYCODE_E, desktop),
+                KeyboardShortcutInfo("文本编辑器", KeyEvent.KEYCODE_M, desktop),
+                KeyboardShortcutInfo("全部应用", KeyEvent.KEYCODE_A, desktop),
+                KeyboardShortcutInfo("任务管理器", KeyEvent.KEYCODE_P, desktop)
+            )))
+        }
     }
 
     override fun onResume() {

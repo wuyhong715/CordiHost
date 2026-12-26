@@ -124,6 +124,15 @@ def install_buttons(im):
                if g > 200 and 150 < b < 225 and 85 < r < 170 and g-r > 65) > 145
 
 
+def has_applications(win):
+    # Appfinder presents the search bar before it populates its catalogue.
+    x, y, w, h = win['bounds']
+    def ready(im):
+        rows = im.crop((x+18, y+76, x+w-18, y+h-62))
+        return sum(1 for r, g, b in rows.getdata() if r+g+b > 540) > 500
+    return ready
+
+
 def verify_workstation():
     xterm = windows_until(lambda w: w['program'].lower() == 'xterm')
     send(b'FOCUS', str(xterm['id']).encode())
@@ -172,7 +181,7 @@ def verify_workstation():
                             and (app != 'share' or 'Share' in w['title']), 160)
         print('GUI', app, win['program'], flush=True)
         time.sleep(4)
-        capture('app-'+app, (1280, 800), {'files': blue_folders, 'images': painted_image,
+        capture('app-'+app, (1280, 800), {'files': blue_folders, 'images': painted_image, 'apps': has_applications(win),
                                          'software': install_buttons}.get(app))
         if app == 'files':
             send(b'VIEW', b'720 1024')
@@ -191,7 +200,7 @@ def verify_workstation():
 try:
     caps = receive(b'CAPS', 240).split()
     assert {b'share-v2', b'public-v1', b'preview-v1', b'agent-v1', b'grow-v1',
-            b'tabs-v1', b'surface-v1', b'document-v1'}.issubset(caps)
+            b'tabs-v1', b'surface-v1', b'document-v1', b'pointer-v2'}.issubset(caps)
     assert receive(b'HELLO') == b'debian-13 arm64 v1'
     send(b'SIZE', b'95 32')
     send(b'IN', b"printf 'guest=%s,%s,%s!\\n' \"$(id -un)\" \"$(uname -m)\" \"$(stty size)\"\r")
