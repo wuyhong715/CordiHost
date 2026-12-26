@@ -119,9 +119,17 @@ rm -f "$root"/boot/{vmlinuz,initrd.img}-* "$root"/{initrd.img,vmlinuz}*
 # rescan every font at the same time on the emulated CPU at first login.
 chroot "$root" python3 -I - <<'PY'
 import os
+# Poppler's five CMap directories are reached by links from fonts/cmap.
+# Fontconfig caches those targets too. Visit each directory only once.
+seen = set()
 for root in ('/usr/share/fonts', '/usr/local/share/fonts'):
-    for path, _, _ in os.walk(root):
+    for path, children, _ in os.walk(root, followlinks=True):
         info = os.stat(path)
+        key = info.st_dev, info.st_ino
+        if key in seen:
+            children.clear()
+            continue
+        seen.add(key)
         seconds = info.st_mtime_ns // 1_000_000_000
         os.utime(path, ns=(info.st_atime_ns, seconds * 1_000_000_000))
 PY

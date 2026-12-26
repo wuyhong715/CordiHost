@@ -4,6 +4,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import select
 import struct
 import subprocess
@@ -66,6 +67,25 @@ def expect_output(marker):
     for _ in range(60):
         output.extend(receive(b'OUT', 50))
         if marker in output:
+            return
+    raise AssertionError(output[-600:])
+
+
+def verify_font_cache():
+    # Report all three conditions independently. Split the marker in the
+    # shell input to avoid matching readline's echo of our own command.
+    send(b'IN', b"printf 'FONT-''CHECK %s %s %s.\\n' "
+         b"\"$(fc-list :lang=zh-cn file | grep -c 'wqy-microhei\\.ttc')\" "
+         b"\"$(compgen -G '/var/cache/fontconfig/*.cache-*' | wc -l)\" "
+         b"\"$(compgen -G \"$HOME/.cache/fontconfig/*.cache-*\" | wc -l)\"\r")
+    output = bytearray()
+    for _ in range(60):
+        output.extend(receive(b'OUT', 50))
+        match = re.search(rb'FONT-CHECK (\d+) (\d+) (\d+)\.', output)
+        if match:
+            chinese, system, user = map(int, match.groups())
+            print(f'Fontconfig Chinese files={chinese} system caches={system} user caches={user}', flush=True)
+            assert chinese > 0 and system > 0 and user == 0, match[0]
             return
     raise AssertionError(output[-600:])
 
@@ -294,10 +314,7 @@ try:
     verify_workstation()
     # Check the actual ext4 image after XTerm and all GTK clients have
     # started as cordi. A stale system cache leaves duplicate user caches.
-    send(b'IN', b"test -n \"$(fc-list :lang=zh-cn)\" && "
-         b"test -n \"$(ls /var/cache/fontconfig/*.cache-* 2>/dev/null)\" && "
-         b"! compgen -G \"$HOME/.cache/fontconfig/*.cache-*\" && echo FONTS-''CACHED\r")
-    expect_output(b'FONTS-CACHED')
+    verify_font_cache()
     print('Prebuilt Chinese font caches reused on first desktop login', flush=True)
     send(b'IN', b'exit\r')
     assert receive(b'TABEND') == struct.pack('!I', 1)
