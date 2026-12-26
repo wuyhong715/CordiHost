@@ -45,6 +45,15 @@ internal fun CordiHost(host: HostController, share: IncomingShare? = null, consu
     var page by rememberSaveable { mutableStateOf(Page.HOME) }
     var confirmation by rememberSaveable { mutableStateOf<Confirmation?>(null) }
     var openRun by rememberSaveable { mutableLongStateOf(-1L) }
+    var startDesktop by rememberSaveable { mutableStateOf(false) }
+    val launch = { desktop: Boolean ->
+        if (state.phase == Phase.ACTIVE) {
+            page = if (desktop && state.activeGuest) Page.DESKTOP else Page.TERMINAL
+        } else {
+            startDesktop = desktop
+            host.start()
+        }
+    }
     val stop = { confirmation = if (state.ableToForceStop) Confirmation.FORCE else Confirmation.STOP }
     var agentReturn by rememberSaveable { mutableStateOf(Page.HOME) }
     val agent = { agentReturn = page; page = Page.AGENT }
@@ -59,9 +68,11 @@ internal fun CordiHost(host: HostController, share: IncomingShare? = null, consu
     LaunchedEffect(state.phase, state.runId) {
         if (state.phase == Phase.ACTIVE && openRun != state.runId) {
             openRun = state.runId
-            page = Page.TERMINAL
+            page = if (startDesktop && state.activeGuest) Page.DESKTOP else Page.TERMINAL
+            startDesktop = false
         }
-        if (!state.activeGuest && page == Page.DESKTOP) page = Page.TERMINAL
+        if (!state.busy) startDesktop = false
+        if (!state.activeGuest && page == Page.DESKTOP) page = if (state.busy) Page.TERMINAL else Page.HOME
         if (!state.busy && state.runId == 0L && page == Page.TERMINAL) page = Page.HOME
     }
 
@@ -72,7 +83,7 @@ internal fun CordiHost(host: HostController, share: IncomingShare? = null, consu
         ) {
             when (page) {
                 Page.HOME -> Home(
-                    state, host, { page = Page.DETAILS }, { page = Page.TERMINAL }, stop,
+                    state, host, { page = Page.DETAILS }, launch, stop,
                     { confirmation = Confirmation.ROOT }, agent
                 )
                 Page.DETAILS -> Details(
@@ -86,11 +97,12 @@ internal fun CordiHost(host: HostController, share: IncomingShare? = null, consu
         if (confirmation == null) RequestDialogs(state, host, share, consumed) { page = Page.TERMINAL }
         confirmation?.let { action ->
             val (title, description) = when (action) {
-                Confirmation.STOP -> "停止当前会话？" to if (state.backend == Backend.AVF)
+                Confirmation.STOP -> "停止当前会话？" to if (state.backend != Backend.NATIVE)
                     "请先保存正在编辑的文件。系统会请求 Debian 关机，并保留虚拟磁盘。"
                     else "前台任务会结束，主目录中的文件会保留。"
                 Confirmation.FORCE -> "强制停止虚拟机？" to "未写入磁盘的内容可能丢失，文件系统也可能损坏。"
-                Confirmation.WIPE -> "删除 Debian 磁盘？" to "此操作会永久删除虚拟机中的所有文件和已安装的软件。下次启动将创建全新系统。"
+                Confirmation.WIPE -> (if (state.software) "删除软件模拟磁盘？" else "删除 AVF 磁盘？") to
+                    "此操作会永久删除该磁盘中的所有文件和已安装的软件，其他环境不受影响。下次启动将创建全新系统。"
                 Confirmation.ROOT -> "使用当前的 Shizuku 服务？" to
                     "检测到 Shizuku 以 Root 身份运行。授权后，CordiHost 将用该身份检查 AVF、管理镜像和控制虚拟机。本机终端仍使用应用身份。"
             }
@@ -122,7 +134,7 @@ internal fun CordiHost(host: HostController, share: IncomingShare? = null, consu
 
 @Composable
 private fun Home(
-    state: HostState, host: HostController, settings: () -> Unit, terminal: () -> Unit,
+    state: HostState, host: HostController, settings: () -> Unit, launch: (Boolean) -> Unit,
     stop: () -> Unit, allowRoot: () -> Unit, agent: () -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -140,16 +152,33 @@ private fun Home(
             }
             val workspace = @Composable {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    RuntimeCard(state, host, terminal, stop)
+                    RuntimeCard(state, launch, stop)
+                    if (state.workstation) {
+                        AppDock { id -> launch(true); host.launchApp(id) }
+                    }
                     Choice(
                         Preference.entries, state.preference, {
                             when (it) {
                                 Preference.AUTO -> "自动"
                                 Preference.AVF -> "仅 AVF"
+                                Preference.SOFTWARE -> "软件模拟"
                                 Preference.NATIVE -> "本机"
                             }
-                        }, host::preference, enabled = !state.busy
+                        }, host::preference, enabled = !state.busy && !state.deleting
                     )
+                    if (!state.busy && !state.deleting && state.selection !in listOf(Backend.SOFTWARE, Backend.AVF)) {
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                            .background(Surface).clickable { host.preference(Preference.SOFTWARE) }.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Mark(Glyph.Desktop, Modifier.size(25.dp), Mint)
+                            Column(Modifier.weight(1f).padding(horizontal = 13.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("使用 Debian 桌面", color = TextMain, fontWeight = FontWeight.Medium)
+                                Text("软件模拟无需 Shizuku，速度较慢。", color = Muted, fontSize = 13.sp)
+                            }
+                            Mark(Glyph.Next, Modifier.size(17.dp), Muted)
+                        }
+                    }
                     if (state.error != null || state.fallback != null) {
                         Text(state.error ?: "AVF 启动失败，已使用本机终端。\n${state.fallback}",
                             color = if (state.error != null) Alert else Warm, fontSize = 14.sp)
@@ -158,7 +187,16 @@ private fun Home(
             }
             val checks = @Composable {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Prerequisites(state, host, allowRoot)
+                    if (state.software) {
+                        Section("Debian 电脑") {
+                            CapabilityRow(Glyph.Desktop, "图形桌面", "触屏 · 键鼠", true)
+                            HorizontalDivider(color = Line)
+                            CapabilityRow(Glyph.Cpu, "处理器", "软件模拟 · ${state.processorCount} 核", true)
+                            HorizontalDivider(color = Line)
+                            CapabilityRow(Glyph.Folder, "系统盘", if (state.disk == true) "已创建" else "应用私有空间", true)
+                            Hint("无需 Shizuku。首次启动要解压系统，建议预留 3 GiB 以上。模拟运行较慢且耗电，卸载或清除数据会删除该磁盘。")
+                        }
+                    } else Prerequisites(state, host, allowRoot)
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surface)
                             .clickable(onClick = agent).padding(horizontal = 15.dp, vertical = 15.dp),
@@ -212,14 +250,14 @@ private fun Brand() {
 }
 
 @Composable
-private fun RuntimeCard(state: HostState, host: HostController, terminal: () -> Unit, stop: () -> Unit) {
+private fun RuntimeCard(state: HostState, launch: (Boolean) -> Unit, stop: () -> Unit) {
     val backend = if (state.busy) state.backend else state.selection
-    val guest = backend == Backend.AVF || backend == null && state.preference == Preference.AVF
+    val guest = backend == Backend.AVF || backend == Backend.SOFTWARE || backend == null && state.preference == Preference.AVF
     val active = state.phase == Phase.ACTIVE
     val callToAction = when {
-        active -> "进入终端"
+        active -> if (guest) "进入桌面" else "进入终端"
         state.busy -> state.progress
-        backend == Backend.AVF -> "启动虚拟机"
+        guest && backend != null -> "启动桌面"
         backend == Backend.NATIVE -> "打开终端"
         state.access == Access.REQUESTING -> "等待授权"
         state.probe.capability == Capability.CHECKING -> "正在检测"
@@ -253,13 +291,18 @@ private fun RuntimeCard(state: HostState, host: HostController, terminal: () -> 
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                if (guest) "AVF  ·  ARM64" else if (backend == null) "自动选择环境" else "${state.localShell}  ·  PTY",
+                when {
+                    state.software -> "软件模拟  ·  ARM64"
+                    guest -> "自托管 AVF  ·  ARM64"
+                    backend == null -> "自动选择环境"
+                    else -> "${state.localShell}  ·  PTY"
+                },
                 color = Color(0xFFB8CFCC), fontSize = 14.sp
             )
             Spacer(Modifier.height(32.dp))
             Text(
                 when {
-                    guest -> "独立内核  ·  ${state.memory} MiB 内存  ·  ${state.diskGiB} GiB 磁盘"
+                    guest -> "独立内核  ·  ${state.memory} MiB 内存  ·  ${state.volumeGiB} GiB 磁盘"
                     backend == null -> "优先使用设备的虚拟化能力"
                     else -> "共享 Android 内核  ·  应用权限运行"
                 }, color = Color(0xFFC3D6D3), fontSize = 13.sp, lineHeight = 20.sp
@@ -267,7 +310,7 @@ private fun RuntimeCard(state: HostState, host: HostController, terminal: () -> 
             Spacer(Modifier.height(17.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
-                    onClick = { if (active) terminal() else host.start() },
+                    onClick = { launch(guest) },
                     enabled = active || (!state.busy && backend != null && !state.deleting),
                     modifier = Modifier.weight(1f).heightIn(min = 54.dp), shape = RoundedCornerShape(15.dp),
                     colors = ButtonDefaults.buttonColors(disabledContainerColor = Color(0xFF304B47),
@@ -275,13 +318,22 @@ private fun RuntimeCard(state: HostState, host: HostController, terminal: () -> 
                 ) {
                     if (state.busy && !active) CircularProgressIndicator(
                         Modifier.size(16.dp), color = Mint, strokeWidth = 2.dp
-                    ) else Mark(Glyph.Terminal, Modifier.size(19.dp))
+                    ) else Mark(if (guest) Glyph.Desktop else Glyph.Terminal, Modifier.size(19.dp))
                     Spacer(Modifier.width(10.dp))
-                    Text(callToAction, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text(callToAction, fontSize = if (state.busy && !active) 14.sp else 16.sp,
+                        lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
                 }
                 if (state.busy && (state.phase != Phase.STOPPING || state.ableToForceStop)) {
                     IconAction(Glyph.Stop, "停止会话", stop,
                         Modifier.size(54.dp).background(Color(0xFF384747), RoundedCornerShape(15.dp)), Alert)
+                }
+            }
+            if (guest && backend != null && (active || !state.busy)) {
+                TextButton({ launch(false) }, Modifier.fillMaxWidth().padding(top = 6.dp),
+                    enabled = !state.deleting, shape = RoundedCornerShape(12.dp)) {
+                    Mark(Glyph.Terminal, Modifier.size(19.dp))
+                    Spacer(Modifier.width(9.dp))
+                    Text(if (active) "进入终端" else "启动到终端")
                 }
             }
         }
@@ -308,25 +360,25 @@ private fun Prerequisites(state: HostState, host: HostController, allowRoot: () 
         Capability.UNCHECKED -> "授权后检测"
         Capability.CHECKING -> "正在检测"
         Capability.OLD_ANDROID -> "需要 Android 15+"
-        Capability.WRONG_ABI -> "镜像仅支持 ARM64"
+        Capability.WRONG_ABI -> "需要 ARM64 宿主"
         Capability.NO_IMAGE -> "未包含镜像"
         Capability.NO_TOOL -> "缺少 vm 工具"
         Capability.NO_VM -> "设备不支持"
         Capability.PROTECTED_ONLY -> "仅支持受保护的虚拟机"
         Capability.PERMISSION -> "系统限制自定义虚拟机"
         Capability.UNAVAILABLE -> "检测失败"
-        Capability.CUSTOM_CANDIDATE -> if (state.activeGuest) "已启动" else "可尝试启动"
+        Capability.CUSTOM_CANDIDATE -> if (state.activeGuest && state.backend == Backend.AVF) "已启动" else "可尝试启动"
     }
     val install = access == Access.MISSING || access == Access.OUTDATED
     val canRun = vm == Capability.CUSTOM_CANDIDATE
     val instruction = when {
-        vm == Capability.OLD_ANDROID || vm == Capability.WRONG_ABI -> "本机可直接使用兼容终端。此版本的虚拟机需要 Android 15 及以上的 ARM64 设备。"
+        vm == Capability.OLD_ANDROID || vm == Capability.WRONG_ABI -> "自托管 AVF 需要 Android 15 及以上的 ARM64 设备。本机可使用软件模拟桌面或兼容终端。"
         install -> "安装并启动 Shizuku 后，返回这里授权，即可检测自定义虚拟机支持情况。"
         access == Access.OFFLINE -> "请先在 Shizuku 中启动服务，然后返回这里。"
         access == Access.DENIED -> "可重新申请授权。若未弹出提示，请在 Shizuku 的应用管理中允许 CordiHost。"
         access == Access.ROOT_CONSENT -> "当前服务以 Root 身份运行，需要额外确认。"
         access == Access.REQUESTING -> "请在 Shizuku 弹窗中确认授权。"
-        access == Access.GRANTED && canRun && !state.activeGuest -> "已检测到非保护虚拟化能力。首次启动会校验镜像并创建磁盘，请预留 2 GiB 空间。"
+        access == Access.GRANTED && canRun && !state.activeGuest -> "已检测到非保护虚拟化能力。首次启动会校验镜像并创建磁盘，建议预留 3 GiB 以上。"
         access == Access.GRANTED && !canRun && vm != Capability.CHECKING -> "系统未通过 AVF 检测。可使用本机终端，详细信息见诊断。"
         else -> null
     }
@@ -424,7 +476,7 @@ private fun Details(
                     }, fontFamily = FontFamily.Monospace, color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
                 }
             }
-            Text("CordiHost  0.2.0", fontSize = 13.sp, color = Muted, modifier = Modifier.padding(bottom = 24.dp))
+            Text("CordiHost  0.3.0", fontSize = 13.sp, color = Muted, modifier = Modifier.padding(bottom = 24.dp))
         }
     }
 }

@@ -95,7 +95,7 @@ internal class AgentProtocol(
                 val version = params.optString("protocolVersion").takeIf { it in versions } ?: versions.first()
                 JSONObject().put("protocolVersion", version)
                     .put("capabilities", JSONObject().put("tools", JSONObject().put("listChanged", false)))
-                    .put("serverInfo", JSONObject().put("name", "cordihost").put("version", "0.2.0"))
+                    .put("serverInfo", JSONObject().put("name", "cordihost").put("version", "0.3.0"))
                     .put("instructions", "Android folders are user-selected. Use android_dirs first. Local paths are relative to ~/Share.")
             }
             "ping" -> JSONObject()

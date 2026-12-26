@@ -10,8 +10,8 @@ import java.io.RandomAccessFile
 import java.util.zip.GZIPInputStream
 
 /**
- * Only the UserService touches this non-protected disk. The user can inspect
- * the directory via their own ADB shell. Never put Android credentials here.
+ * Two separate stores. The AVF service owns the shell-accessible directory.
+ * The software VM runs under the app UID and owns a private, non-backup disk.
  */
 internal class GuestStore(
     private val context: Context,

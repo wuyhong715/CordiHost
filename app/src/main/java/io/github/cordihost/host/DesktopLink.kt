@@ -1,0 +1,187 @@
+package io.github.cordihost.host
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.os.SystemClock
+import io.github.cordihost.terminal.ConsoleCodec
+import io.github.cordihost.terminal.Packet
+import java.nio.ByteBuffer
+import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+
+internal enum class DesktopMode(val width: Int, val height: Int) {
+    STANDARD(1024, 640), PORTRAIT(720, 1024), COMPACT(800, 600), WIDE(1280, 800),
+    LARGE(1600, 900), FULL_HD(1920, 1080);
+
+    val label get() = "$width × $height"
+    fun matches(w: Int, h: Int) = width == w && height == h
+}
+
+internal data class DesktopWindow(val id: Long, val title: String, val program: String, val active: Boolean)
+
+internal fun decodeWindows(source: String): List<DesktopWindow> {
+    val items = JSONArray(source)
+    require(items.length() <= 24)
+    fun clean(text: String, max: Int) = text.filterNot { it.isISOControl() ||
+        Character.getType(it) == Character.FORMAT.toInt() }.take(max).trim()
+    return List(items.length()) { index ->
+        val item = items.getJSONObject(index)
+        val id = item.getLong("id")
+        require(id in 1L..0xffffffffL)
+        DesktopWindow(id, clean(item.getString("title"), 96), clean(item.getString("program"), 48),
+            item.optBoolean("active"))
+    }.distinctBy { it.id }
+}
+
+internal const val DESKTOP_TEXT_LIMIT = 8192
+internal val desktopApplications = setOf(
+    "files", "share", "editor", "images", "terminal", "software", "archive", "tasks", "calculator", "apps"
+)
+
+internal fun validDesktopText(text: String): Boolean = text.length <= DESKTOP_TEXT_LIMIT &&
+    text.toByteArray().size <= DESKTOP_TEXT_LIMIT && text.none { it == '\u0000' }
+
+internal data class PatchBounds(val mode: DesktopMode, val left: Int, val top: Int) {
+    fun fits(w: Int, h: Int) = w in 1..mode.width - left && h in 1..mode.height - top
+
+    companion object {
+        fun parse(body: ByteArray): PatchBounds {
+            require(body.size > 8)
+            val header = ByteBuffer.wrap(body)
+            fun word() = header.short.toInt() and 0xffff
+            val w = word()
+            val h = word()
+            val mode = DesktopMode.entries.single { it.matches(w, h) }
+            return PatchBounds(mode, word(), word())
+        }
+    }
+}
+
+/** Only a visible desktop pulls frames. Decode on the session's IO reader,
+ * in packet order. Neither a screen bitmap nor the clipboard is persisted. */
+internal class DesktopLink(
+    private val send: (ByteArray) -> Boolean,
+    private val error: (String?) -> Unit
+) {
+    private val picture = MutableStateFlow<Bitmap?>(null)
+    val image = picture.asStateFlow()
+    private val clients = MutableStateFlow<List<DesktopWindow>>(emptyList())
+    val windows = clients.asStateFlow()
+    private var frameAt = 0L
+    private val waiting = AtomicBoolean()
+    private val needsFull = AtomicBoolean(true)
+    private val random = SecureRandom()
+    private class ClipboardRead(val token: ByteArray, val result: CompletableDeferred<String?>)
+    private val pending = AtomicReference<ClipboardRead?>()
+
+    fun cancelClipboard() {
+        pending.getAndSet(null)?.result?.complete(null)
+    }
+
+    fun reset() {
+        cancelClipboard()
+        picture.value = null
+        clients.value = emptyList()
+        waiting.set(false)
+        needsFull.set(true)
+    }
+
+    fun requestFrame(force: Boolean, modern: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (force) needsFull.set(true)
+        if (waiting.get() && now - frameAt < 12000) return
+        if (waiting.getAndSet(true)) needsFull.set(true)
+        frameAt = now
+        val option = when {
+            needsFull.getAndSet(false) || picture.value == null -> "force"
+            modern -> "diff"
+            else -> ""
+        }
+        if (!send(ConsoleCodec.guest("FRAME", option.toByteArray()))) {
+            waiting.set(false)
+            needsFull.set(true)
+        }
+    }
+
+    fun input(kind: String, arg: String = ""): Boolean {
+        val sent = send(ConsoleCodec.guest(kind, arg.toByteArray()))
+        if (!sent && !arg.startsWith("move ")) error("桌面通道繁忙，请重试")
+        return sent
+    }
+
+    fun view(mode: DesktopMode) {
+        if (input("VIEW", "${mode.width} ${mode.height}")) needsFull.set(true)
+    }
+
+    suspend fun readClipboard(): String? {
+        val request = ClipboardRead(ByteArray(8).also(random::nextBytes), CompletableDeferred())
+        if (!pending.compareAndSet(null, request)) return null
+        return try {
+            if (!send(ConsoleCodec.guest("CLIPREAD", request.token))) return null
+            withTimeoutOrNull(8500) { request.result.await() }
+        } finally {
+            pending.compareAndSet(request, null)
+        }
+    }
+
+    fun receive(packet: Packet) {
+        val body = packet.body
+        when (packet.type) {
+            "CLIP" -> {
+                val request = pending.get() ?: return
+                if (body.size !in 8..8 + DESKTOP_TEXT_LIMIT ||
+                    !body.copyOfRange(0, 8).contentEquals(request.token)) return
+                val text = runCatching { body.decodeToString(8, body.size, throwOnInvalidSequence = true) }.getOrNull()
+                if (pending.compareAndSet(request, null)) request.result.complete(text?.takeIf(::validDesktopText))
+            }
+            "WINDOWS" -> clients.value = runCatching { decodeWindows(packet.text()) }.getOrElse { emptyList() }
+            "DESKERR" -> {
+                cancelClipboard()
+                error(packet.text().take(160))
+            }
+            "ERROR", "JPEG", "PATCH" -> try {
+                if (packet.type == "ERROR") {
+                    needsFull.set(true)
+                    error(packet.text().take(160))
+                } else if (body.isNotEmpty()) {
+                    picture.value = decode(body, packet.type == "PATCH")
+                    if (packet.type == "JPEG") error(null)
+                }
+            } catch (_: Exception) {
+                needsFull.set(true)
+                error("画面不完整，正在请求完整帧")
+            } finally {
+                waiting.set(false)
+            }
+        }
+    }
+
+    private fun decode(data: ByteArray, patch: Boolean): Bitmap {
+        val bounds = if (patch) PatchBounds.parse(data) else null
+        val offset = if (patch) 8 else 0
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, offset, data.size - offset, options)
+        require(options.outMimeType == "image/jpeg" || (patch && options.outMimeType == "image/png"))
+        val previous = picture.value
+        if (bounds == null) {
+            require(DesktopMode.entries.any { it.matches(options.outWidth, options.outHeight) })
+        } else {
+            require(previous != null && bounds.mode.matches(previous.width, previous.height))
+            require(bounds.fits(options.outWidth, options.outHeight))
+        }
+        val decoded = requireNotNull(BitmapFactory.decodeByteArray(data, offset, data.size - offset))
+        if (bounds == null) return decoded
+        // The renderer may still own the previous image. Never mutate it in place.
+        val next = requireNotNull(requireNotNull(previous).copy(Bitmap.Config.ARGB_8888, true))
+        Canvas(next).drawBitmap(decoded, bounds.left.toFloat(), bounds.top.toFloat(), null)
+        decoded.recycle()
+        return next
+    }
+}

@@ -186,7 +186,7 @@ internal fun RequestDialogs(
     if (share != null) {
         val exchange by host.exchange.state.collectAsStateWithLifecycle()
         val ready = host.activeFiles != null
-        val workspace = if (state.backend == Backend.AVF) "Debian" else "本机"
+        val workspace = if (state.activeGuest) "Debian" else "本机"
         AlertDialog(onDismissRequest = consumed, title = { Text("导入其他应用的分享？") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

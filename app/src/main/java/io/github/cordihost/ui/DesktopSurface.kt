@@ -1,0 +1,344 @@
+package io.github.cordihost.ui
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.PointerIcon
+import android.view.View
+import android.view.ViewConfiguration
+import io.github.cordihost.host.HostController
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.math.truncate
+
+/** The display remains an ordinary, focusable Android view. No pointer capture,
+ * accessibility service or global keyboard listener is needed for hot-plug. */
+@SuppressLint("ViewConstructor")
+internal class DesktopSurface(context: Context, private val host: HostController) : View(context) {
+    private val viewport = DesktopViewport()
+    private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val cursor = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val destination = RectF()
+    private val density = resources.displayMetrics.density
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private val pointer = PointerIcon.getSystemIcon(context, PointerIcon.TYPE_ARROW)
+    private var frame: Bitmap? = null
+    private var modern = false
+    private var pad = false
+    private var mouseButtons = 0
+    private var last = Pixel(0, 0)
+    private var cx = 0f
+    private var cy = 0f
+    private var showCursor = false
+    private var scrollV = 0f
+    private var scrollH = 0f
+
+    private var first: Pixel? = null
+    private var startX = 0f
+    private var startY = 0f
+    private var touchX = 0f
+    private var touchY = 0f
+    private var dragging = false
+    private var moved = false
+    private var multi = false
+    private var pinch = false
+    private var span = 0f
+    private var firstSpan = 0f
+    private var previousTap = -1000L
+    private var padDrag = false
+
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+        isClickable = true
+        setDefaultFocusHighlightEnabled(false)
+    }
+
+    fun show(bitmap: Bitmap, workstation: Boolean, trackpad: Boolean) {
+        val resized = viewport.width != bitmap.width || viewport.height != bitmap.height
+        if (pad != trackpad || resized) {
+            cancelInput()
+            showCursor = trackpad
+        }
+        pad = trackpad
+        modern = workstation
+        frame = bitmap
+        viewport.layout(width, height, bitmap.width, bitmap.height)
+        if (resized) {
+            cx = bitmap.width / 2f
+            cy = bitmap.height / 2f
+            last = padPixel()
+        }
+        invalidate()
+    }
+
+    fun fit() {
+        viewport.fit()
+        invalidate()
+    }
+
+    fun zoomIn() {
+        viewport.transform(width / 2f, height / 2f, 0f, 0f, 1.5f)
+        invalidate()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (oldw != w || oldh != h) cancelInput()
+        viewport.layout(w, h, viewport.width, viewport.height)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val image = frame ?: return
+        val scale = viewport.scale
+        val left = viewport.left
+        val top = viewport.top
+        destination.set(left, top, left + image.width * scale, top + image.height * scale)
+        canvas.drawBitmap(image, null, destination, paint)
+        if (showCursor) {
+            val x = left + cx * scale
+            val y = top + cy * scale
+            cursor.style = Paint.Style.STROKE
+            cursor.strokeWidth = 4f * density
+            cursor.color = 0xcc0c161a.toInt()
+            canvas.drawCircle(x, y, 7 * density, cursor)
+            cursor.strokeWidth = 2f * density
+            cursor.color = 0xff96ffdc.toInt()
+            canvas.drawCircle(x, y, 7 * density, cursor)
+            cursor.style = Paint.Style.FILL
+            canvas.drawCircle(x, y, 1.7f * density, cursor)
+        }
+    }
+
+    override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon = pointer
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (isFocused && !event.isSystem) {
+            val command = DesktopKeys.map(event, modern)
+            if (command != null) {
+                if (event.action == KeyEvent.ACTION_DOWN) host.desktopInput(command)
+                return true
+            }
+            if (modern && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed &&
+                event.unicodeChar in 160..0x10ffff) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    host.sendDesktopText(String(Character.toChars(event.unicodeChar)), false)
+                }
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun dispatch(action: String, pixel: Pixel, button: Int = 1) {
+        last = pixel
+        host.desktopInput("$action ${pixel.x} ${pixel.y} $button")
+    }
+
+    private fun cancelInput() {
+        if (dragging) dispatch("up", last)
+        if (mouseButtons != 0) changeButtons(0, last)
+        dragging = false
+        first = null
+        multi = false
+        padDrag = false
+        previousTap = -1000L
+        scrollV = 0f
+        scrollH = 0f
+        parent?.requestDisallowInterceptTouchEvent(false)
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) cancelInput()
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelInput()
+        super.onDetachedFromWindow()
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        dispatch("click", last)
+        return true
+    }
+
+    private fun changeButtons(next: Int, point: Pixel) {
+        val changed = next xor mouseButtons
+        fun transition(flag: Int, x11: Int) {
+            if (changed and flag != 0) dispatch(if (next and flag != 0) "down" else "up", point, x11)
+        }
+        transition(MotionEvent.BUTTON_PRIMARY, 1)
+        transition(MotionEvent.BUTTON_TERTIARY, 2)
+        transition(MotionEvent.BUTTON_SECONDARY, 3)
+        mouseButtons = next
+    }
+
+    private fun scroll(point: Pixel, vertical: Float, horizontal: Float) {
+        if (!vertical.isFinite() || !horizontal.isFinite()) return
+        fun steps(signed: Float, positive: Int, negative: Int): Float {
+            val count = truncate(signed).toInt().coerceIn(-12, 12)
+            repeat(abs(count)) { dispatch("click", point, if (count > 0) positive else negative) }
+            return signed - truncate(signed)
+        }
+        scrollV = steps(scrollV + vertical, 4, 5)
+        if (modern) scrollH = steps(scrollH + horizontal, 7, 6)
+    }
+
+    private fun MotionEvent.mouse() = isFromSource(InputDevice.SOURCE_MOUSE) ||
+        getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
+
+    private fun mouseEvent(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_CANCEL) {
+            cancelInput()
+            return true
+        }
+        val p = viewport.point(event.x, event.y, mouseButtons != 0) ?: return false
+        if (showCursor) {
+            showCursor = false
+            invalidate()
+        }
+        cx = p.x.toFloat()
+        cy = p.y.toFloat()
+        when (action) {
+            MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_MOVE ->
+                if (p != last) dispatch("move", p)
+            MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE,
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP -> {
+                if (first != null || multi) cancelInput()
+                requestFocus()
+                // Android can deliver both DOWN/UP and BUTTON_PRESS/RELEASE.
+                // Track the mask so a physical click only reaches X11 once.
+                val mask = when (action) {
+                    MotionEvent.ACTION_UP -> 0
+                    MotionEvent.ACTION_DOWN -> event.buttonState.takeIf { it != 0 } ?: MotionEvent.BUTTON_PRIMARY
+                    MotionEvent.ACTION_BUTTON_PRESS -> event.buttonState or event.actionButton
+                    else -> event.buttonState and event.actionButton.inv()
+                }
+                changeButtons(mask and 7, p)
+            }
+            MotionEvent.ACTION_SCROLL -> scroll(p, event.getAxisValue(MotionEvent.AXIS_VSCROLL),
+                event.getAxisValue(MotionEvent.AXIS_HSCROLL))
+            else -> return false
+        }
+        return true
+    }
+
+    override fun onHoverEvent(event: MotionEvent): Boolean =
+        if (event.mouse() && mouseEvent(event)) true else super.onHoverEvent(event)
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean =
+        if (event.mouse() && mouseEvent(event)) true else super.onGenericMotionEvent(event)
+
+    private fun padPixel() = Pixel(cx.roundToInt(), cy.roundToInt())
+
+    private fun pair(event: MotionEvent, begin: Boolean) {
+        val x = (event.getX(0) + event.getX(1)) / 2
+        val y = (event.getY(0) + event.getY(1)) / 2
+        val distance = hypot(event.getX(0) - event.getX(1), event.getY(0) - event.getY(1)).coerceAtLeast(1f)
+        if (begin) {
+            if (dragging) dispatch("up", last)
+            dragging = false
+            multi = true
+            pinch = viewport.zoom > 1f
+            firstSpan = distance
+            previousTap = -1000L
+            scrollV = 0f
+            scrollH = 0f
+        } else {
+            val dx = x - touchX
+            val dy = y - touchY
+            if (abs(distance - firstSpan) > slop) pinch = true
+            if (pinch) {
+                viewport.transform(touchX, touchY, dx, dy, distance / span.coerceAtLeast(1f))
+                invalidate()
+            } else {
+                val p = if (pad) padPixel() else viewport.point(x, y)
+                if (p != null) scroll(p, dy / (27 * density), -dx / (27 * density))
+            }
+        }
+        touchX = x
+        touchY = y
+        span = distance
+    }
+
+    private fun singleMove(event: MotionEvent) {
+        val origin = first ?: return
+        if (!moved && hypot(event.x - startX, event.y - startY) > slop) {
+            moved = true
+            if (!pad || padDrag) {
+                dragging = true
+                dispatch("down", origin)
+            }
+        }
+        if (moved) {
+            val p = if (pad) {
+                val speed = 1.15f / viewport.scale.coerceAtLeast(.1f)
+                cx = (cx + (event.x - touchX) * speed).coerceIn(0f, viewport.width - 1f)
+                cy = (cy + (event.y - touchY) * speed).coerceIn(0f, viewport.height - 1f)
+                viewport.reveal(cx, cy)
+                invalidate()
+                padPixel()
+            } else viewport.point(event.x, event.y, true) ?: return
+            if (p != last) dispatch("move", p)
+        }
+        touchX = event.x
+        touchY = event.y
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.mouse()) return mouseEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (mouseButtons != 0) cancelInput()
+                requestFocus()
+                parent?.requestDisallowInterceptTouchEvent(true)
+                moved = false
+                multi = false
+                dragging = false
+                touchX = event.x
+                touchY = event.y
+                startX = touchX
+                startY = touchY
+                padDrag = pad && event.eventTime - previousTap <= ViewConfiguration.getDoubleTapTimeout()
+                first = if (pad) padPixel() else viewport.point(touchX, touchY)
+                showCursor = pad
+                invalidate()
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> if (event.pointerCount == 2) pair(event, true)
+            MotionEvent.ACTION_MOVE -> if (event.pointerCount == 2) pair(event, false)
+                else if (!multi && event.pointerCount == 1) singleMove(event)
+            MotionEvent.ACTION_UP -> {
+                parent?.requestDisallowInterceptTouchEvent(false)
+                val target = first
+                if (!multi && target != null) {
+                    if (dragging) {
+                        dispatch("up", if (pad) padPixel() else viewport.point(event.x, event.y, true) ?: last)
+                    } else if (!moved) {
+                        last = target
+                        if (event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout()) {
+                            dispatch("click", target, 3)
+                        } else {
+                            performClick()
+                            previousTap = event.eventTime
+                        }
+                    }
+                }
+                first = null
+                dragging = false
+                multi = false
+            }
+            MotionEvent.ACTION_CANCEL -> cancelInput()
+        }
+        return true
+    }
+}

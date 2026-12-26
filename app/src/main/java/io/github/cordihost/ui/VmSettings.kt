@@ -38,12 +38,12 @@ internal fun VmResources(
 ) {
     val editable = !state.busy && !state.deleting
     val context = LocalContext.current
-    val available by produceState<Long?>(null, context, state.phase, state.deleting, state.diskGiB) {
+    val available by produceState<Long?>(null, context, state.phase, state.deleting, state.volumeGiB) {
         value = withContext(Dispatchers.IO) {
             runCatching { StatFs(context.filesDir.path).availableBytes }.getOrNull()
         }
     }
-    Section("Debian 虚拟机") {
+    Section(if (state.software) "Debian · 软件模拟" else "Debian · 自托管 AVF") {
         val maximum = state.deviceMemoryMiB.coerceAtLeast(1536)
         ResourceMenu("内存", state.memory, RuntimePolicy.memoryChoices.filter { it <= maximum },
             editable, { if (it == 1536) "1.5 GiB" else (it / 1024).toString() + " GiB" }, memory)
@@ -58,40 +58,46 @@ internal fun VmResources(
                 else -> "$value 核"
             }
         }
-        if (state.fixedCpuLimit > 1) {
-            ResourceMenu("CPU 拓扑", state.cpuCount, (RuntimePolicy.MATCH_HOST..state.fixedCpuLimit).toList(),
+        if (state.software) {
+            ResourceMenu("模拟 CPU", state.processorCount, (1..state.softwareCpuLimit).toList(),
+                editable, cpuName, cpu)
+            Hint("增加模拟核心会消耗更多电量。软件模式和 AVF 各自保留独立的系统盘。")
+        } else if (state.fixedCpuLimit > 1) {
+            ResourceMenu("CPU 拓扑", state.processorCount, (RuntimePolicy.MATCH_HOST..state.fixedCpuLimit).toList(),
                 editable, cpuName, cpu)
         } else {
             Text("CPU 拓扑", color = TextMain, fontWeight = FontWeight.Medium)
-            Choice(listOf(RuntimePolicy.MATCH_HOST, 1), state.cpuCount, cpuName, cpu, enabled = editable,
+            Choice(listOf(RuntimePolicy.MATCH_HOST, 1), state.processorCount, cpuName, cpu, enabled = editable,
                 modifier = Modifier.background(Ink, RoundedCornerShape(16.dp)))
         }
         HorizontalDivider(color = Line)
-        ResourceMenu("系统磁盘", state.diskGiB,
-            RuntimePolicy.diskChoices.filter { it >= (state.diskCapacity ?: 0) },
+        ResourceMenu("系统磁盘", state.volumeGiB,
+            RuntimePolicy.diskChoices.filter { it >= (state.installedGiB ?: 0) },
             editable, { if (it == 1024) "1 TiB" else "$it GiB" }, disk)
-        val installed = state.diskCapacity
-        if (installed != null && installed > 0 && installed < state.diskGiB) {
+        val installed = state.installedGiB
+        if (installed != null && installed > 0 && installed < state.volumeGiB) {
             Text("将在下次启动时从 " + installed + " GiB 扩容。此操作无法缩小磁盘，请先备份重要文件。",
                 color = Warm, fontSize = 13.sp)
         }
         available?.let { free ->
-            val low = free < 2L * RuntimePolicy.GIB
+            val low = free < 3L * RuntimePolicy.GIB
             Text("手机可用空间 · " + Formatter.formatShortFileSize(context, free) +
-                if (low) "，建议至少留出 2 GiB" else "",
+                if (low) "，建议至少留出 3 GiB" else "",
                 color = if (low) Warm else Muted, fontSize = 14.sp)
-            if (!low && state.diskGiB * RuntimePolicy.GIB > free) {
+            if (!low && state.volumeGiB * RuntimePolicy.GIB > free) {
                 Hint("虚拟容量超过手机剩余空间。请留意实际占用量，空间用尽时来宾写入会失败。")
             }
         }
-        Hint("磁盘按写入量占用手机空间，只能扩容。系统可能清理 /data/local/tmp 中的磁盘，卸载前请导出数据并删除磁盘。")
+        Hint("磁盘按写入量占用手机空间，只能扩容。" + if (state.software)
+            "此盘存放在应用私有空间。卸载或清除应用数据会删除磁盘，请提前备份。"
+            else "系统可能清理 /data/local/tmp 中的磁盘，卸载前请导出数据并删除磁盘。")
         if (state.disk == true) {
-            TextButton(wipe, enabled = editable && state.probe.capability != Capability.CHECKING) {
+            TextButton(wipe, enabled = editable && (state.software || state.probe.capability != Capability.CHECKING)) {
                 Mark(Glyph.Trash, tint = if (editable) Alert else Muted)
                 Spacer(Modifier.width(6.dp))
                 Text(if (state.deleting) "正在删除" else "删除虚拟磁盘", color = if (editable) Alert else Muted)
             }
-        } else Text(if (state.disk == false) "尚未创建磁盘" else "授权后检查磁盘", color = Muted)
+        } else Text(if (state.disk == false) "尚未创建磁盘" else if (state.software) "等待检查磁盘" else "授权后检查磁盘", color = Muted)
     }
     Section("Debian 网络") {
         Choice(NetworkMode.entries, state.networkMode, {

@@ -62,13 +62,13 @@ class GuestConsoleTest {
                 compose.waitUntil(15000) { host.state.value.phase == Phase.IDLE }
             }
             compose.waitUntil(15000) { host.state.value.selection == Backend.AVF && !machine.bound }
-            compose.onNodeWithText("启动虚拟机").performClick()
+            compose.onNodeWithText("启动到终端").performClick()
             compose.waitUntil(15000) { host.state.value.phase == Phase.FAILED }
             assertEquals("模拟设备拒绝创建虚拟机", host.state.value.error)
             assertEquals(Backend.AVF, host.state.value.backend)
             compose.onNodeWithText("自动").performClick()
             compose.waitUntil(15000) { host.state.value.selection == Backend.AVF }
-            compose.onNodeWithText("启动虚拟机").performClick()
+            compose.onNodeWithText("启动到终端").performClick()
             compose.waitUntil(20000) { host.state.value.phase == Phase.ACTIVE }
             assertEquals(Backend.NATIVE, host.state.value.backend)
             assertEquals("模拟设备拒绝创建虚拟机", host.state.value.fallback)
@@ -96,7 +96,7 @@ class GuestConsoleTest {
             compose.onNodeWithText("2 核").performClick()
             assertEquals(2, host.state.value.cpuCount)
             compose.onNodeWithContentDescription("返回工作区").performClick()
-            compose.onNodeWithText("启动虚拟机").performClick()
+            compose.onNodeWithText("启动到终端").performClick()
             compose.waitUntil(260000) { host.state.value.phase in listOf(Phase.FAILED, Phase.ACTIVE) }
             val state = host.state.value
             assertEquals("${state.error} ${state.diagnostic}", Phase.ACTIVE, state.phase)
@@ -138,7 +138,10 @@ class GuestConsoleTest {
                 compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             }
             compose.waitUntil(15000) { context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE }
-            compose.waitUntil(60000) { host.desktop.value != null || host.state.value.desktopError != null }
+            compose.waitUntil(150000) {
+                host.desktop.value?.let { it.width == 1024 && it.height == 640 } == true ||
+                    host.state.value.desktopError != null
+            }
             assertNotNull(host.state.value.desktopError, host.desktop.value)
             assertOutput(host, "until test -e /tmp/cordi-xterm-ready; do sleep 1; done; echo XTERM-''READY", "XTERM-READY")
             waitForDesktop(host)
@@ -391,7 +394,7 @@ class GuestConsoleTest {
             compose.mainClock.advanceTimeBy(210)
             SystemClock.sleep(180)
             val frame = host.desktop.value ?: continue
-            if (frame === previous) continue
+            if (frame.width != 1024 || frame.height != 640 || frame === previous) continue
             previous = frame
             ready = if (afterInput) {
                 hasCommandOutput(frame, Rect(0f, 0f, frame.width.toFloat(), frame.height.toFloat()))

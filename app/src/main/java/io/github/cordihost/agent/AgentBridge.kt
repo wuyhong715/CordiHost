@@ -84,10 +84,11 @@ internal class AgentBridge(
                 .apply {
                     if (live.activeGuest) {
                         put("requestedNetwork", live.networkMode.name)
-                        put("matchHostCpu", live.cpuCount == RuntimePolicy.MATCH_HOST)
-                        if (live.cpuCount > 0) put("requestedCpuCount", live.cpuCount)
+                        put("matchHostCpu", live.processorCount == RuntimePolicy.MATCH_HOST)
+                        if (live.processorCount > 0) put("requestedCpuCount", live.processorCount)
                         put("guestMemoryMiB", live.memory)
-                        put("diskGiB", live.diskCapacity)
+                        put("diskGiB", live.installedGiB)
+                        put("desktopApps", live.workstation)
                         if (live.publicNetwork) put("systemDns", "198.18.0.2")
                         networkUsage()?.let { usage ->
                             put("publicTraffic", JSONObject().put("receivedBytes", usage.received)

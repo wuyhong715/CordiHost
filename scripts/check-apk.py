@@ -2,8 +2,11 @@
 """Catch Android asset transformations before publishing an installable artifact."""
 import hashlib
 from pathlib import Path
+import re
 import struct
+import subprocess
 import sys
+import tempfile
 import zipfile
 
 
@@ -24,13 +27,35 @@ def check_elf(binary, path, machine):
     assert found, path
 
 
+def check_qemu(load):
+    """Follow the packaged executable's DT_NEEDED after AGP transforms."""
+    system = {'libc.so', 'libm.so', 'libdl.so', 'liblog.so'}
+    pending = {'libcordiqemu.so'}
+    seen = set()
+    with tempfile.TemporaryDirectory() as folder:
+        elf = Path(folder) / 'current.so'
+        while pending:
+            name = pending.pop()
+            seen.add(name)
+            elf.write_bytes(load(name))
+            dynamic = subprocess.check_output(['readelf', '-Wd', elf], text=True)
+            assert '(RUNPATH)' not in dynamic and '(RPATH)' not in dynamic, name
+            if name != 'libcordiqemu.so':
+                assert f'Library soname: [{name}]' in dynamic, name
+            needed = set(re.findall(r'Shared library: \[([^\]]+)\]', dynamic))
+            pending.update(needed - system - seen)
+    assert {'libfdt.so', 'libcordiglib.so', 'libpixman-1.so'} <= seen
+    print(f'Verified the Android ARM machine emulator and {len(seen) - 1} private libraries')
+
+
 with zipfile.ZipFile(sys.argv[1]) as apk:
     names = set(apk.namelist())
     assert not any('preview_test_network' in name for name in names)
     assert all(b'Lio/github/cordihost/test/LoopbackBrowser;' not in apk.read(name)
                for name in names if name.endswith('.dex'))
     for name in ['index.html', 'xterm.js', 'xterm.css', 'addon-fit.js', 'console.js',
-                 'ca.pem', 'android-tools.json', 'licenses/git-copyright.txt']:
+                 'ca.pem', 'android-tools.json', 'licenses/git-copyright.txt',
+                 'licenses/qemu-GPL-2.0.txt', 'licenses/sources.txt']:
         assert 'assets/terminal/' + name in names, name
     for abi, machine in [('arm64-v8a', 183), ('x86_64', 62)]:
         for exe in ['libcordipty.so', 'libcordicli.so', 'libbusybox.so', 'libbbcore.so', 'libandroid-selinux.so',
@@ -40,6 +65,7 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
         for path in names:
             if path.startswith(f'lib/{abi}/') and path.endswith('.so'):
                 check_elf(apk.read(path), path, machine)
+        check_qemu(lambda name: apk.read(f'lib/{abi}/{name}'))
     for name in ['manifest.json', 'root.img.chz', 'kernel.chz', 'initrd.chz']:
         path = 'assets/guest/' + name
         with apk.open(path) as embedded, Path('dist', path).open('rb') as original:

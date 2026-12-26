@@ -4,8 +4,6 @@ import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.SystemClock
 import android.system.Os
@@ -14,18 +12,19 @@ import io.github.cordihost.agent.AgentBridge
 import io.github.cordihost.agent.AgentEndpoint
 import io.github.cordihost.agent.FolderGrant
 import io.github.cordihost.avf.IVirtualMachineHost
+import io.github.cordihost.avf.GuestStore
 import io.github.cordihost.avf.ShizukuAccess
 import io.github.cordihost.avf.VmAccess
 import io.github.cordihost.terminal.ConsoleCodec
 import io.github.cordihost.terminal.GuestSession
 import io.github.cordihost.terminal.GuestNetwork
 import io.github.cordihost.terminal.LocalSession
-import io.github.cordihost.terminal.Packet
 import io.github.cordihost.terminal.Session
+import io.github.cordihost.terminal.SoftwareSession
 import io.github.cordihost.terminal.TerminalHistory
+import io.github.cordihost.terminal.TerminalTabs
 import io.github.cordihost.terminal.WorkspaceFiles
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -60,22 +59,27 @@ class HostController(
                 context.getSystemService(ActivityManager::class.java).getMemoryInfo(it)
             }.totalMem.div(1024 * 1024).toInt(),
             cpuCount = configuredCpus(1),
+            softwareCpu = prefs.getInt("softwareCpu", 2).coerceIn(1, 4),
+            softwareDiskGiB = prefs.getInt("softwareDisk", 16).takeIf { it in RuntimePolicy.diskChoices } ?: 16,
             diskGiB = prefs.getInt("diskGiB", 16).takeIf { it in RuntimePolicy.diskChoices } ?: 16,
             preference = Preference.entries.firstOrNull { it.name == prefs.getString("mode", "") } ?: Preference.AUTO,
             memory = prefs.getInt("memory", 1536).takeIf { it in RuntimePolicy.memoryChoices } ?: 1536
         )
     )
     val state = current.asStateFlow()
-    val terminal = TerminalHistory()
-    private val image = MutableStateFlow<Bitmap?>(null)
-    val desktop = image.asStateFlow()
-    private val awaitingFrame = AtomicBoolean()
-    private var frameAt = 0L
+    private val terminals = TerminalTabs()
+    internal val tabs = terminals.view
+    val terminal: TerminalHistory get() = tabs.value.history
     @Volatile private var foreground = false
     private var probeJob: Job? = null
     private var probedAt: Long? = null
     private var service: IVirtualMachineHost? = null
     @Volatile private var session: Session? = null
+    private val display = DesktopLink({ session?.send(it) == true }) { message ->
+        current.update { if (it.desktopError == message) it else it.copy(desktopError = message) }
+    }
+    val desktop = display.image
+    internal val windows = display.windows
     @Volatile private var network: GuestNetwork? = null
     private var serviceStarting: CompletableDeferred<Unit>? = null
     internal val activeFiles: WorkspaceFiles?
@@ -94,15 +98,31 @@ class HostController(
     private var permissionTimer: Job? = null
     @Volatile private var reason: String? = null
     @Volatile private var userStopped = false
-    @Volatile private var requestedSize = 80 to 24
     private val access = accessFactory(context, ::permissionChanged, ::connectionLost)
 
     init {
         if (!prefs.contains("network")) prefs.edit { putString("network", initialNetwork.name) }
         access.listen()
+        refreshSoftwareVolume()
+    }
+
+    private fun refreshSoftwareVolume() {
+        val run = current.value.runId
+        scope.launch(Dispatchers.IO) {
+            val capacity = runCatching { GuestStore(context, instance, context.noBackupFilesDir).diskCapacity() }
+                .getOrNull() ?: return@launch
+            current.update {
+                if (it.runId != run || it.deleting || it.busy) it
+                else it.copy(softwareCapacity = capacity, softwareDiskGiB = maxOf(capacity, it.softwareDiskGiB))
+            }
+        }
     }
 
     fun visible(visible: Boolean) {
+        if (!visible) {
+            display.cancelClipboard()
+            if (foreground && current.value.workstation) desktopInput("reset")
+        }
         foreground = visible
         access.foreground(visible)
         if (visible) {
@@ -223,7 +243,7 @@ class HostController(
     }
 
     fun preference(mode: Preference) {
-        if (current.value.busy) return
+        if (current.value.busy || current.value.deleting) return
         prefs.edit { putString("mode", mode.name) }
         current.update { it.copy(preference = mode, error = null, phase = Phase.IDLE, fallback = null) }
     }
@@ -241,12 +261,24 @@ class HostController(
     }
 
     fun diskSize(gib: Int) {
-        if (current.value.busy || gib !in RuntimePolicy.diskChoices || gib < (current.value.diskCapacity ?: 0)) return
+        val state = current.value
+        if (state.busy || state.deleting || gib !in RuntimePolicy.diskChoices || gib < (state.installedGiB ?: 0)) return
+        if (state.software) {
+            prefs.edit { putInt("softwareDisk", gib) }
+            current.update { it.copy(softwareDiskGiB = gib) }
+            return
+        }
         prefs.edit { putInt("diskGiB", gib) }
         current.update { it.copy(diskGiB = gib) }
     }
 
     fun cpu(count: Int) {
+        if (current.value.software) {
+            if (current.value.busy || count !in 1..current.value.softwareCpuLimit) return
+            prefs.edit { putInt("softwareCpu", count) }
+            current.update { it.copy(softwareCpu = count) }
+            return
+        }
         if (current.value.busy || count !in RuntimePolicy.MATCH_HOST..current.value.fixedCpuLimit) return
         prefs.edit { putInt("cpuCount", count) }
         current.update { it.copy(cpuCount = count) }
@@ -305,13 +337,19 @@ class HostController(
 
     fun deleteDisk() {
         val state = current.value
-        if (state.busy || state.deleting || state.disk != true || state.probe.capability == Capability.CHECKING) return
+        if (state.busy || state.deleting || state.disk != true ||
+            (!state.software && state.probe.capability == Capability.CHECKING)) return
         current.update { it.copy(deleting = true) }
         scope.launch {
             try {
-                val host = access.service()
-                withContext(Dispatchers.IO) { host.deleteDisk(instance) }
-                current.update { it.copy(diskCapacity = 0, error = null) }
+                if (state.software) {
+                    withContext(Dispatchers.IO) { GuestStore(context, instance, context.noBackupFilesDir).delete() }
+                    current.update { it.copy(softwareCapacity = 0, error = null) }
+                } else {
+                    val host = access.service()
+                    withContext(Dispatchers.IO) { host.deleteDisk(instance) }
+                    current.update { it.copy(diskCapacity = 0, error = null) }
+                }
             } catch (e: Exception) {
                 current.update { it.copy(error = "删除失败 · ${e.describe()}") }
             } finally {
@@ -334,9 +372,8 @@ class HostController(
         val target = state.selection ?: return
         userStopped = false
         reason = null
-        terminal.clear()
-        image.value = null
-        awaitingFrame.set(false)
+        terminals.reset()
+        display.reset()
         current.update {
             it.copy(phase = Phase.PREPARING, online = false, backend = target, runId = it.runId + 1, progress = "准备环境",
                 error = null, fallback = null, diagnostic = "", desktopError = null, ableToForceStop = false)
@@ -356,7 +393,7 @@ class HostController(
                     !userStopped && current.value.phase in listOf(Phase.PREPARING, Phase.BOOTING)) {
                     // Never forward pending guest input to the local Android user.
                     reason = null
-                    terminal.clear()
+                    terminals.reset()
                     current.update {
                         it.copy(backend = Backend.NATIVE, phase = Phase.PREPARING, fallback = problem,
                             progress = "正在启动兼容模式", runId = it.runId + 1)
@@ -375,7 +412,8 @@ class HostController(
                     it.copy(phase = if (message == null) Phase.IDLE else Phase.FAILED, progress = "",
                         error = message, started = 0, online = false, ableToForceStop = false)
                 }
-                image.value = null
+                display.reset()
+                if (target == Backend.SOFTWARE) refreshSoftwareVolume()
                 if (target == Backend.AVF) probedAt = null
                 if (probedAt == null && current.value.access == Access.GRANTED && foreground) probe()
                 else if (target == Backend.AVF) releaseIfIdle()
@@ -396,6 +434,7 @@ class HostController(
                     service = host
                     withContext(Dispatchers.IO) { GuestSession(host, instance, current.value) }
                 }
+                Backend.SOFTWARE -> SoftwareSession(context, instance, current.value)
                 Backend.NATIVE -> withContext(Dispatchers.IO) {
                     endpoint.listen()
                     LocalSession(context, endpoint.socketName)
@@ -407,13 +446,17 @@ class HostController(
                 return null
             }
             timeout = scope.launch {
-                delay(if (target.guest) 300000 else 12000)
+                delay(when (backend) {
+                    Backend.SOFTWARE -> 600000L
+                    Backend.AVF -> 300000L
+                    Backend.NATIVE -> 12000L
+                })
                 if (current.value.phase in listOf(Phase.PREPARING, Phase.BOOTING)) {
                     reason = "启动超时，未收到环境就绪信号"
                     closeSession()
                 }
             }
-            target.run { packet ->
+            terminals.run(target) { packet ->
                 when (packet.type) {
                     "CAPS" -> if (target.guest && !opened) {
                         val caps = packet.text().take(512).split(' ').toSet()
@@ -432,11 +475,12 @@ class HostController(
                                 target.send(ConsoleCodec.guest("NETWORK", option.toByteArray()))
                             }
                         }
-                        target.send(ConsoleCodec.size(target.guest, requestedSize.first, requestedSize.second))
+                        terminals.ready("tabs-v1" in current.value.guestCapabilities)
                         current.update {
                             if (it.phase == Phase.STOPPING) it else it.copy(
                                 phase = Phase.ACTIVE, started = SystemClock.elapsedRealtime(), progress = "",
-                                diskCapacity = if (target.guest) it.diskGiB else it.diskCapacity,
+                                diskCapacity = if (backend == Backend.AVF) it.diskGiB else it.diskCapacity,
+                                softwareCapacity = if (backend == Backend.SOFTWARE) it.softwareDiskGiB else it.softwareCapacity,
                                 localShell = if (target.guest) it.localShell else packet.text()
                             )
                         }
@@ -451,11 +495,16 @@ class HostController(
                     "PREP" -> if (!opened) current.update { it.copy(progress = "校验镜像 · ${packet.text().take(40)}%") }
                     "BOOT" -> if (!opened) current.update {
                         if (it.phase == Phase.STOPPING) it else it.copy(
-                            phase = Phase.BOOTING, progress = "等待 Debian 启动", diskCapacity = it.diskGiB
+                            phase = Phase.BOOTING,
+                            progress = if (it.software) "软件模拟启动中，可能需要几分钟" else "等待 Debian 启动",
+                            diskCapacity = if (it.software) it.diskCapacity else it.diskGiB,
+                            softwareCapacity = if (it.software) it.softwareDiskGiB else it.softwareCapacity
                         )
                     }
-                    "OUT" -> if (opened) terminal.append(packet.body)
-                    "JPEG", "ERROR" -> if (opened) updateDesktop(packet)
+                    "OUT", "TABOK", "TABOUT", "TABEND", "TABFAIL", "TABWARN" ->
+                        if (opened) terminals.receive(packet)
+                    "JPEG", "PATCH", "ERROR", "DESKERR", "WINDOWS", "CLIP" ->
+                        if (target.guest && opened) display.receive(packet)
                     "FAIL" -> failure = packet.text().take(480)
                     "BYE" -> shutdown = true
                     "LOG" -> current.update {
@@ -488,51 +537,79 @@ class HostController(
         }
     }
 
-    fun keys(text: String) {
-        if (current.value.phase != Phase.ACTIVE || text.length > 65536) return
-        if (session?.keys(text.toByteArray()) == false) {
-            current.update { it.copy(error = "终端繁忙，部分输入未发送") }
-        }
+    fun newTerminal() {
+        if (current.value.phase == Phase.ACTIVE) terminals.open()
     }
 
-    fun resize(columns: Int, rows: Int) {
-        val size = columns.coerceIn(1, 512) to rows.coerceIn(1, 256)
-        requestedSize = size
-        val target = session ?: return
-        if (current.value.phase == Phase.ACTIVE) target.send(ConsoleCodec.size(target.guest, size.first, size.second))
+    fun selectTerminal(id: Int) {
+        if (current.value.phase == Phase.ACTIVE) terminals.select(id)
+    }
+
+    fun closeTerminal(id: Int) {
+        if (current.value.phase == Phase.ACTIVE) terminals.close(id)
+    }
+
+    internal fun clearTerminalWarning() = terminals.clearWarning()
+
+    fun keys(text: String, target: TerminalHistory = terminal) {
+        if (current.value.phase != Phase.ACTIVE || text.length > 65536) return
+        terminals.keys(target, text.toByteArray())
+    }
+
+    fun resize(columns: Int, rows: Int, target: TerminalHistory = terminal) {
+        if (current.value.phase == Phase.ACTIVE) terminals.resize(target, columns, rows)
     }
 
     fun requestFrame(force: Boolean) {
-        if (!foreground || !current.value.activeGuest) return
-        val now = SystemClock.elapsedRealtime()
-        if (now - frameAt < 5000 && awaitingFrame.get()) return
-        frameAt = now
-        awaitingFrame.set(true)
-        val request = if (force || image.value == null) "force" else ""
-        session?.send(ConsoleCodec.guest("FRAME", request.toByteArray()))
-    }
-
-    private fun updateDesktop(packet: Packet) {
-        try {
-            if (packet.type == "ERROR") {
-                current.update { it.copy(desktopError = packet.text().take(160)) }
-            } else if (packet.body.isNotEmpty()) {
-                val data = packet.body
-                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(data, 0, data.size, options)
-                if (options.outWidth != 1024 || options.outHeight != 640 || options.outMimeType != "image/jpeg") return
-                image.value = BitmapFactory.decodeByteArray(data, 0, data.size)
-                current.update { if (it.desktopError == null) it else it.copy(desktopError = null) }
-            }
-        } finally {
-            awaitingFrame.set(false)
-        }
+        val state = current.value
+        if (foreground && state.activeGuest) display.requestFrame(force, state.workstation)
     }
 
     fun desktopInput(command: String) {
-        if (!current.value.activeGuest || command.length !in 1..96) return
-        session?.send(ConsoleCodec.guest("X", command.toByteArray()))
+        if (!foreground || !current.value.activeGuest || command.length !in 1..96) return
+        val delivered = display.input("X", command)
+        if (!delivered && (command.startsWith("up ") || command == "reset")) {
+            val target = session
+            scope.launch { target?.enqueue(ConsoleCodec.guest("X", "reset".toByteArray())) }
+        }
     }
+
+    internal fun sendDesktopText(text: String, submit: Boolean): Boolean {
+        val state = current.value
+        if (!foreground || !state.activeGuest || !validDesktopText(text)) return false
+        if (state.workstation) return display.input(if (submit) "SUBMIT" else "TEXT", text)
+        if (text.length > 128 || text.any { it.code !in 32..126 }) return false
+        for (c in text) if (!display.input("X", "key " + if (c == ' ') "space" else c.toString())) return false
+        return !submit || display.input("X", "key Return")
+    }
+
+    internal fun desktopMode(mode: DesktopMode) {
+        if (foreground && current.value.workstation) display.view(mode)
+    }
+
+    internal fun launchApp(id: String) {
+        if (foreground && current.value.workstation && id in desktopApplications) display.input("APP", id)
+    }
+
+    internal fun requestWindows() {
+        if (foreground && current.value.workstation) display.input("WINDOWS")
+    }
+
+    internal fun focusWindow(id: Long) {
+        if (foreground && current.value.workstation && windows.value.any { it.id == id }) {
+            display.input("FOCUS", id.toString())
+        }
+    }
+
+    internal suspend fun readDesktopClipboard(): String? {
+        val run = current.value
+        if (!foreground || !run.workstation) return null
+        return display.readClipboard()?.takeIf {
+            foreground && current.value.runId == run.runId && current.value.workstation
+        }
+    }
+
+    internal fun clearDesktopError() = current.update { it.copy(desktopError = null) }
 
     fun stop() {
         val state = current.value
@@ -562,10 +639,10 @@ class HostController(
 
     private fun closeSession() {
         val target = session ?: return
-        val remote = if (target.guest) service else null
+        val remote = if (current.value.backend == Backend.AVF) service else null
         scope.launch(Dispatchers.IO) {
             runCatching { remote?.stop() }
-            target.close()
+            terminals.disconnect(target)
         }
     }
 

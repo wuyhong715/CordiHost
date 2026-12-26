@@ -13,8 +13,8 @@ object ConsoleCodec {
     private const val MAX_LINE = 2 * 1024 * 1024
     const val MAX_CHUNK = 4096
     const val BULK = 65536
-    private val bulkOut = setOf("FWRITE", "FPAGE", "AREPLY", "NETRX", "UDPRX")
-    private val bulkIn = setOf("FOK", "ACALL", "NETTX", "UDPTX")
+    private val bulkOut = setOf("FWRITE", "FPAGE", "AREPLY", "NETRX", "UDPRX", "TEXT", "SUBMIT", "TABIN")
+    private val bulkIn = setOf("FOK", "ACALL", "NETTX", "UDPTX", "WINDOWS")
     private val packetType = Regex("[A-Z]{1,12}")
 
     fun guest(type: String, data: ByteArray = byteArrayOf()): ByteArray {
@@ -75,7 +75,7 @@ object ConsoleCodec {
         if (!line.startsWith("CH1 ") || end !in 5..16) return Packet("LOG", bytes.copyOf(minOf(512, bytes.size)))
         val type = line.substring(4, end)
         val limit = when (type) {
-            "JPEG" -> MAX_LINE
+            "JPEG", "PATCH" -> MAX_LINE
             in bulkIn -> 90 * 1024
             else -> 16384
         }

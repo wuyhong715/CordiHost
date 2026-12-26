@@ -32,6 +32,7 @@ abstract class Session(val guest: Boolean) : Closeable {
     protected abstract fun disconnect()
 
     fun send(data: ByteArray) = queue.trySend(data).isSuccess
+    internal open fun anotherLocalPty(): Session = error("此会话不提供本机终端")
 
     /** Bulk streams can suspend while the console drains. Do not block the
      * UI or the incoming console reader, which also processes flow control. */
@@ -83,9 +84,26 @@ abstract class Session(val guest: Boolean) : Closeable {
     }
 }
 
-class GuestSession(service: IVirtualMachineHost, instance: String, state: HostState) : Session(true) {
-    internal override var files: GuestFiles? = null
+abstract class LinuxSession : Session(true) {
+    internal final override var files: GuestFiles? = null
         private set
+    protected fun readConsole(input: java.io.InputStream, consume: (Packet) -> Unit) = ConsoleCodec.read(input) { packet ->
+        when (packet.type) {
+            "CAPS" -> {
+                val caps = packet.text().split(' ')
+                if (files == null && ("share-v1" in caps || "share-v2" in caps)) {
+                    files = GuestFiles("share-v2" in caps, ::send, ::enqueue)
+                }
+                consume(packet)
+            }
+            "FOK", "FERR" -> files?.receive(packet)
+            else -> consume(packet)
+        }
+    }
+
+}
+
+class GuestSession(service: IVirtualMachineHost, instance: String, state: HostState) : LinuxSession() {
     private val connection: ParcelFileDescriptor
     private val input: ParcelFileDescriptor.AutoCloseInputStream
     override val output: OutputStream
@@ -106,19 +124,7 @@ class GuestSession(service: IVirtualMachineHost, instance: String, state: HostSt
         }
     }
 
-    override fun receive(consume: (Packet) -> Unit) = ConsoleCodec.read(input) { packet ->
-        when (packet.type) {
-            "CAPS" -> {
-                val caps = packet.text().split(' ')
-                if (files == null && ("share-v1" in caps || "share-v2" in caps)) {
-                    files = GuestFiles("share-v2" in caps, ::send, ::enqueue)
-                }
-                consume(packet)
-            }
-            "FOK", "FERR" -> files?.receive(packet)
-            else -> consume(packet)
-        }
-    }
+    override fun receive(consume: (Packet) -> Unit) = readConsole(input, consume)
 
     override fun disconnect() {
         files?.close()
@@ -128,11 +134,12 @@ class GuestSession(service: IVirtualMachineHost, instance: String, state: HostSt
     }
 }
 
-class LocalSession(context: Context, socketName: String) : Session(false) {
-    internal override val files: WorkspaceFiles
-    private val process: Process
-    private val shellName: String
-    override val output: OutputStream get() = process.outputStream
+/** Prepare shared tools, CA store and environment once per workspace.
+ * Opening another PTY must not rewrite links or certificates in active use. */
+private class LocalEnvironment(context: Context, socketName: String) {
+    val files: WorkspaceFiles
+    val shellName: String
+    val command: ProcessBuilder
 
     init {
         val home = File(context.filesDir, "home").apply { mkdirs() }
@@ -212,8 +219,25 @@ class LocalSession(context: Context, socketName: String) : Session(false) {
             put("ANDROID_ROOT", "/system")
             put("ANDROID_DATA", "/data")
         }
-        process = builder.start()
+        command = builder
     }
+
+    private companion object {
+        const val APPLETS = "busybox ash sh awk basename bc bzip2 bunzip2 cal cat chmod clear cmp " +
+            "cp cut date dd df diff dirname du echo env expand expr false find fold grep gzip gunzip head " +
+            "hexdump id less ln ls md5sum mkdir mktemp more mv od paste patch printf ps pwd readlink realpath " +
+            "rm rmdir sed seq sha1sum sha256sum sleep sort stat strings stty tail tar tee test time " +
+            "timeout top touch tr true tty uname uniq unzip vi wc which whoami xargs xz xzcat yes zcat"
+    }
+}
+
+class LocalSession private constructor(private val workspace: LocalEnvironment) : Session(false) {
+    constructor(context: Context, socketName: String) : this(LocalEnvironment(context, socketName))
+
+    internal override val files: WorkspaceFiles = workspace.files
+    private val process = workspace.command.start()
+    override val output: OutputStream get() = process.outputStream
+    internal override fun anotherLocalPty(): Session = LocalSession(workspace)
 
     override fun receive(consume: (Packet) -> Unit) {
         val buf = ByteArray(16384)
@@ -223,7 +247,7 @@ class LocalSession(context: Context, socketName: String) : Session(false) {
                 val n = stream.read(buf)
                 if (n < 0) break
                 if (!opened) {
-                    consume(Packet("LOCAL", shellName.toByteArray()))
+                    consume(Packet("LOCAL", workspace.shellName.toByteArray()))
                     opened = true
                 }
                 consume(Packet("OUT", buf.copyOf(n)))
@@ -239,11 +263,4 @@ class LocalSession(context: Context, socketName: String) : Session(false) {
         runCatching { process.inputStream.close() }
     }
 
-    private companion object {
-        const val APPLETS = "busybox ash sh awk basename bc bzip2 bunzip2 cal cat chmod clear cmp " +
-            "cp cut date dd df diff dirname du echo env expand expr false find fold grep gzip gunzip head " +
-            "hexdump id less ln ls md5sum mkdir mktemp more mv od paste patch printf ps pwd readlink realpath " +
-            "rm rmdir sed seq sha1sum sha256sum sleep sort stat strings stty tail tar tee test time " +
-            "timeout top touch tr true tty uname uniq unzip vi wc which whoami xargs xz xzcat yes zcat"
-    }
 }

@@ -13,6 +13,10 @@ data class HostState(
     val online: Boolean = false,
     val publicNetwork: Boolean = false,
     val diskCapacity: Int? = null,
+    val softwareCapacity: Int? = null,
+    val softwareDiskGiB: Int = 16,
+    val softwareCpu: Int = 2,
+    val softwareCpuLimit: Int = Runtime.getRuntime().availableProcessors().coerceIn(1, 4),
     val guestCapabilities: Set<String> = emptySet(),
     val previews: List<PreviewPort> = emptyList(),
     val previewError: String? = null,
@@ -32,12 +36,17 @@ data class HostState(
     val ableToForceStop: Boolean = false,
     val deleting: Boolean = false
 ) {
-    val disk: Boolean? get() = diskCapacity?.let { it > 0 }
+    val software: Boolean get() = preference == Preference.SOFTWARE
+    val installedGiB: Int? get() = if (software) softwareCapacity else diskCapacity
+    val volumeGiB: Int get() = if (software) softwareDiskGiB else diskGiB
+    val processorCount: Int get() = if (software) softwareCpu.coerceIn(1, softwareCpuLimit) else cpuCount
+    val disk: Boolean? get() = installedGiB?.let { it > 0 }
     val bridgeAvailable: Boolean get() = phase == Phase.ACTIVE && (backend == Backend.NATIVE || "agent-v1" in guestCapabilities)
     val previewAvailable: Boolean get() = activeGuest && "preview-v1" in guestCapabilities
     val busy: Boolean get() = phase != Phase.IDLE && phase != Phase.FAILED
     val selection: Backend? get() = RuntimePolicy.decide(preference, access, probe.capability)
-    val activeGuest: Boolean get() = phase == Phase.ACTIVE && backend == Backend.AVF
+    val activeGuest: Boolean get() = phase == Phase.ACTIVE && (backend == Backend.AVF || backend == Backend.SOFTWARE)
+    val workstation: Boolean get() = activeGuest && "surface-v1" in guestCapabilities
 }
 
 data class PreviewPort(val phone: Int, val guest: Int) {

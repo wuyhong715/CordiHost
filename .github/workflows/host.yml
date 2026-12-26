@@ -85,7 +85,7 @@ jobs:
           retention-days: 5
 
   android:
-    name: Android · build and install the tested Debian bundle
+    name: Android · package the verified Debian image and native tools
     needs: guest
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -131,27 +131,61 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
-      - name: Prepare the ARM guest console and Android emulator
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-tests
+          path: dist/apks/instrumentation.apk
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 5
+
+  device:
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [console, software]
+    name: Android 15 · ${{ matrix.suite }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: CordiHost-debug
+          path: dist/apks/
+      - uses: actions/download-artifact@v8
+        with:
+          name: android-tests
+          path: dist/apks/
+      - name: Set up the external ARM console fixture
+        if: matrix.suite == 'console'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-system-arm
+          unzip -q dist/apks/CordiHost.apk 'assets/guest/*.chz' -d dist
+      - name: Verify the exact APK and enable the Android emulator
+        run: |
+          (cd dist/apks && sha256sum -c CordiHost.apk.sha256)
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Verify local PTY and the QEMU guest console on Android 15
+      - name: Test on an isolated Android 15 device
         uses: reactivecircus/android-emulator-runner@v2.38.0
         with:
           api-level: 35
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          disk-size: 6G
-          ram-size: 3072M
+          disk-size: 12G
+          ram-size: 4096M
           disable-animations: true
-          script: scripts/device-test.sh
+          script: scripts/device-test.sh ${{ matrix.suite }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: device-evidence
+          name: ${{ matrix.suite == 'console' && 'device-evidence' || 'software-evidence' }}
           path: evidence/
           retention-days: 5

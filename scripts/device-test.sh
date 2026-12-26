@@ -6,7 +6,10 @@ capture() {
     adb shell dumpsys activity exit-info io.github.cordihost > evidence/exits.txt || true
     if [[ -n "${log_pid:-}" ]]; then kill "$log_pid" 2>/dev/null || true; fi
     adb exec-out screencap -p > evidence/last-screen.png || true
-    for file in home terminal linux linux-decoded android-desktop exchange agent consent preview folder browser resources traffic incoming browser-debug picker-debug incoming-debug; do
+    for file in home terminal linux linux-decoded android-desktop exchange agent consent preview folder browser resources traffic incoming \
+        browser-debug picker-debug incoming-debug software-terminal software-desktop software-debug software-home software-device \
+        desktop-picker desktop-settings desktop-portrait desktop-fullscreen desktop-keyboard desktop-windows desktop-files \
+        desktop-editor desktop-software desktop-clipboard desktop-images desktop-debug; do
         if adb shell run-as io.github.cordihost test -s "files/$file.png"; then
             adb exec-out run-as io.github.cordihost cat "files/$file.png" > "evidence/$file.png"
         fi
@@ -16,6 +19,15 @@ capture() {
 trap capture EXIT
 adb install -r dist/apks/CordiHost.apk
 adb install -r dist/apks/instrumentation.apk
+test_class=io.github.cordihost.SoftwareSessionTest
+runner=io.github.cordihost.test/io.github.cordihost.HostTestRunner
+if [[ "${1:-console}" = software ]]; then
+    adb logcat -T 1 -s CordiCheck:I AndroidRuntime:E lmkd:I libc:E > evidence/progress.txt &
+    log_pid=$!
+    adb shell am instrument -w -r -e class "$test_class" "$runner" | tee evidence/device.txt
+    grep -Eq 'OK \(1 test\)' evidence/device.txt
+    exit
+fi
 # Give the system picker a fresh fixture in this temporary emulator. Only
 # the system confirmation dialog can grant CordiHost access to this tree.
 fixture="Cordi-$(cut -c1-8 /proc/sys/kernel/random/uuid)"
@@ -39,7 +51,7 @@ done
 listening
 adb logcat -T 1 -s CordiCheck:I ActivityTaskManager:I AndroidRuntime:E chromium:W lmkd:I > evidence/progress.txt &
 log_pid=$!
-adb shell am instrument -w -r -e projectFixture "$fixture" io.github.cordihost.test/io.github.cordihost.HostTestRunner | tee evidence/device.txt
+adb shell am instrument -w -r -e notClass "$test_class" -e projectFixture "$fixture" "$runner" | tee evidence/device.txt
 grep -Eq 'OK \([1-9][0-9]* tests?\)' evidence/device.txt
 adb exec-out cat "/sdcard/$fixture/result/说明.txt" | cmp - "$RUNNER_TEMP/readme.txt"
 adb exec-out cat "/sdcard/$fixture/result/src/cordi.c" | cmp - guest/cli/cordi.c

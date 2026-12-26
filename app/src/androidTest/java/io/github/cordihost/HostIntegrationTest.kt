@@ -5,6 +5,8 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.net.Uri
 import android.os.Process
+import android.os.SystemClock
+import android.view.KeyEvent
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -73,6 +75,7 @@ class HostIntegrationTest {
         compose.activityRule.scenario.recreate()
         awaitVisible("READY-PTY")
         assertEquals(run, host.state.value.runId)
+        verifyNativeTabs(lines[1])
         verifyProjectTools()
         captureRenderedScreen("terminal.png")
         verifyBridge()
@@ -89,6 +92,83 @@ class HostIntegrationTest {
         compose.onNodeWithText("停止").performClick()
         compose.waitUntil(10000) { host.state.value.phase == Phase.IDLE }
         assertTrue(result.exists())
+    }
+
+    private fun verifyNativeTabs(firstPty: String) {
+        val run = host.state.value.runId
+        val first = host.terminal
+        fun command(text: String) = compose.runOnUiThread { host.keys("$text\r") }
+        fun selected(id: Int, vararg ids: Int) {
+            val selectedTab = hasText("终端 $id") and isSelected()
+            compose.waitUntil(20000) {
+                val tabs = host.tabs.value
+                tabs.selectedId == id && tabs.items == ids.toList() && !tabs.opening && tabs.closing == null &&
+                    compose.onAllNodes(selectedTab).fetchSemanticsNodes().size == 1
+            }
+            assertEquals(Phase.ACTIVE, host.state.value.phase)
+            assertEquals(run, host.state.value.runId)
+            compose.onNode(selectedTab).assertIsDisplayed()
+        }
+        fun shortcut(code: Int, shift: Boolean = false) {
+            val activity = compose.activity
+            compose.runOnUiThread {
+                val view = checkNotNull(webView(activity.window.decorView))
+                assertTrue(view.requestFocus())
+                val now = SystemClock.uptimeMillis()
+                val meta = KeyEvent.META_CTRL_ON or (if (shift) KeyEvent.META_SHIFT_ON else 0)
+                val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta)
+                assertTrue(activity.dispatchKeyEvent(down))
+                activity.dispatchKeyEvent(KeyEvent.changeAction(down, KeyEvent.ACTION_UP))
+            }
+        }
+
+        // Leave the first shell blocked on its own PTY. Split output markers
+        // so an echoed command line cannot satisfy the WebView checks.
+        selected(1, 1)
+        command("cd Share && echo ONE-''WAIT && read reply && echo ONE-\$reply-\${PWD##*/}")
+        awaitVisible("ONE-WAIT")
+        compose.onNodeWithContentDescription("新建终端").performClick()
+        selected(2, 1, 2)
+        val second = host.terminal
+        assertNotSame(first, second)
+        command("tty && echo TWO-\${PWD##*/}")
+        awaitVisible("TWO-home")
+
+        // With three terminals the two directions have distinct destinations.
+        shortcut(KeyEvent.KEYCODE_T, shift = true)
+        selected(3, 1, 2, 3)
+        command("echo THREE-''OK")
+        awaitVisible("THREE-OK")
+        shortcut(KeyEvent.KEYCODE_TAB, shift = true)
+        selected(2, 1, 2, 3)
+        awaitVisible("TWO-home")
+        shortcut(KeyEvent.KEYCODE_TAB)
+        selected(3, 1, 2, 3)
+        awaitVisible("THREE-OK")
+        compose.onNodeWithContentDescription("关闭当前终端").performClick()
+        compose.onNodeWithText("关闭终端").performClick()
+        selected(2, 1, 2)
+        assertSame(second, host.terminal)
+        awaitVisible("TWO-home")
+
+        compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("终端 2"))).performScrollToIndex(0)
+        compose.onNodeWithText("终端 1").performClick()
+        selected(1, 1, 2)
+        assertSame(first, host.terminal)
+        command("DONE")
+        awaitVisible("ONE-DONE-Share")
+        // The original PTY can exit. Exercise the rest of the workspace
+        // (tools, file sharing and agent bridge) from the surviving PTY.
+        command("exit")
+        selected(2, 2)
+        assertSame(second, host.terminal)
+        awaitVisible("TWO-home")
+        val history = checkNotNull(second.after(0)).second.toString(Charsets.UTF_8)
+        val secondPty = checkNotNull(Regex("/dev/pts/\\d+").find(history)).value
+        assertNotEquals(firstPty, secondPty)
+        assertTrue(history.contains("TWO-home"))
+        assertFalse(history.contains("ONE-DONE-Share") || history.contains("THREE-OK"))
+        android.util.Log.i("CordiCheck", "Verified independent native PTYs, shortcuts and first-shell exit")
     }
 
     private fun verifyResources() {
@@ -228,7 +308,7 @@ class HostIntegrationTest {
         compose.waitUntil(12000) {
             compose.runOnUiThread {
                 webView(root)?.evaluateJavascript(
-                    "root.clientHeight > 100 && document.body.innerText.includes('$expected')",
+                    "Boolean(window.output) && root.clientHeight > 100 && document.body.innerText.includes('$expected')",
                     output::set
                 )
             }

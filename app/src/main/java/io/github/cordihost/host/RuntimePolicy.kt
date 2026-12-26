@@ -9,9 +9,9 @@ enum class Capability {
     PROTECTED_ONLY, PERMISSION, UNAVAILABLE, CUSTOM_CANDIDATE
 }
 
-enum class Backend { AVF, NATIVE }
+enum class Backend { AVF, SOFTWARE, NATIVE }
 enum class NetworkMode { OFFLINE, HTTPS, INTERNET }
-enum class Preference { AUTO, AVF, NATIVE }
+enum class Preference { AUTO, AVF, SOFTWARE, NATIVE }
 enum class Phase { IDLE, PREPARING, BOOTING, ACTIVE, STOPPING, FAILED }
 
 data class Probe(val capability: Capability, val detail: String = "")
@@ -56,6 +56,7 @@ object RuntimePolicy {
         val canAttempt = access == Access.GRANTED && capability == Capability.CUSTOM_CANDIDATE
         return when (preference) {
             Preference.AVF -> if (canAttempt) Backend.AVF else null
+            Preference.SOFTWARE -> Backend.SOFTWARE
             Preference.NATIVE -> Backend.NATIVE
             Preference.AUTO -> when {
                 canAttempt -> Backend.AVF

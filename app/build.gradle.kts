@@ -10,8 +10,8 @@ android {
         applicationId = "io.github.cordihost"
         minSdk = 28
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         testInstrumentationRunner = "io.github.cordihost.HostTestRunner"
     }
@@ -27,7 +27,9 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            keepDebugSymbols += "**/libbusybox.so"
+            // Already stripped by the NDK linker or upstream. A second
+            // llvm-strip can misalign patched 16 KiB LOAD segments.
+            keepDebugSymbols += "**/*.so"
         }
     }
     androidResources { noCompress += "chz" }

@@ -1,5 +1,5 @@
 #!/bin/bash
-# The test APK owns the Android end. The production APK has no QEMU transport.
+# Only the test APK uses this runner socket. The on-device VM uses stdio.
 set -euo pipefail
 dir="$RUNNER_TEMP/cordi-guest"
 mkdir -p "$dir"
