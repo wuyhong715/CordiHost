@@ -1,6 +1,5 @@
 package io.github.cordihost
 
-import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.compose.ui.test.*
@@ -92,7 +91,7 @@ class GuestConsoleTest {
                 }
                 rendered.get() == "true"
             }
-            screenshot("linux.png")
+            captureRenderedScreen("linux.png")
             compose.onNodeWithContentDescription("图形桌面").performClick()
             compose.waitUntil(60000) { host.desktop.value != null || host.state.value.desktopError != null }
             assertNotNull(host.state.value.desktopError, host.desktop.value)
@@ -101,7 +100,7 @@ class GuestConsoleTest {
             assertOutput(host,
                 "python3 -c 'from Xlib import display; p=display.Display().screen().root.query_pointer(); print(\"xy\", round(p.root_x/10), round(p.root_y/10))'",
                 "xy 51 32")
-            screenshot("android-desktop.png")
+            captureRenderedScreen("android-desktop.png")
             compose.onNodeWithContentDescription("返回终端").performClick()
             compose.onNodeWithContentDescription("停止会话").performClick()
             compose.onNodeWithText("停止").performClick()
@@ -129,16 +128,6 @@ class GuestConsoleTest {
             SystemClock.sleep(150)
         }
         fail("No $expected in ${text.takeLast(800)}")
-    }
-
-    private fun screenshot(name: String) {
-        compose.waitForIdle()
-        SystemClock.sleep(800)
-        val bitmap = test.uiAutomation.takeScreenshot()
-        context.openFileOutput(name, Context.MODE_PRIVATE).use {
-            assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
-        }
-        bitmap.recycle()
     }
 
     /** The reverse port exists only in the disposable CI emulator. */

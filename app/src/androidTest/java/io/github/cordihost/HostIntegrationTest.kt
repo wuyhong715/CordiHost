@@ -1,6 +1,5 @@
 package io.github.cordihost
 
-import android.app.Application
 import android.os.Process
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -22,21 +21,11 @@ class HostIntegrationTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val host get() = (context.applicationContext as HostApplication).controller
 
-    private fun screenshot(name: String) {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        compose.waitForIdle()
-        val bitmap = instrumentation.uiAutomation.takeScreenshot()
-        context.openFileOutput(name, Application.MODE_PRIVATE).use {
-            assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
-        }
-        bitmap.recycle()
-    }
-
     @Test
     fun missingShizukuStillGivesAnInteractiveAppUidPty() {
         compose.waitUntil(15000) { host.state.value.access == Access.MISSING }
         compose.onNodeWithText("打开终端").performScrollTo().assertIsDisplayed()
-        screenshot("home.png")
+        captureRenderedScreen("home.png")
         compose.onNodeWithText("打开终端").performClick()
         compose.waitUntil(20000) { host.state.value.phase in setOf(Phase.ACTIVE, Phase.FAILED) }
         assertEquals(host.state.value.error, Phase.ACTIVE, host.state.value.phase)
@@ -76,7 +65,7 @@ class HostIntegrationTest {
         awaitVisible("READY-PTY")
         assertEquals(run, host.state.value.runId)
         verifyProjectTools()
-        screenshot("terminal.png")
+        captureRenderedScreen("terminal.png")
         compose.onNodeWithContentDescription("返回工作区").performClick()
         compose.onNodeWithText("进入终端").performClick()
         compose.onNodeWithContentDescription("停止会话").performClick()
