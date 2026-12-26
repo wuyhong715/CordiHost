@@ -24,7 +24,7 @@ class SessionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) {
             controller.stop()
-            if (!controller.state.value.busy) stopSelf()
+            if (!controller.state.value.busy) stopSelfResult(startId)
             return START_NOT_STICKY
         }
         val channel = NotificationChannel(CHANNEL, "运行中的环境", NotificationManager.IMPORTANCE_LOW)
@@ -45,12 +45,14 @@ class SessionService : Service() {
             .addAction(Notification.Action.Builder(null, "停止", stop).build())
             .build()
         startForeground(73, notification)
-        if (!controller.state.value.busy) stopSelf()
+        val run = intent?.getLongExtra(RUN_ID, -1L) ?: -1L
+        if (!controller.serviceReady(run)) stopSelfResult(startId)
         return START_NOT_STICKY
     }
 
-    private companion object {
-        const val CHANNEL = "active_session"
-        const val STOP = "io.github.cordihost.STOP"
+    companion object {
+        internal const val CHANNEL = "active_session"
+        internal const val RUN_ID = "io.github.cordihost.RUN_ID"
+        private const val STOP = "io.github.cordihost.STOP"
     }
 }

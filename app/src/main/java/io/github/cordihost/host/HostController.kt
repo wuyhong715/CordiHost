@@ -22,6 +22,7 @@ import io.github.cordihost.terminal.WorkspaceFiles
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class HostController(
     private val context: Context,
@@ -57,8 +59,10 @@ class HostController(
     private var frameAt = 0L
     private var foreground = false
     private var probeJob: Job? = null
+    private var probedAt: Long? = null
     private var service: IVirtualMachineHost? = null
     private var session: Session? = null
+    private var serviceStarting: CompletableDeferred<Unit>? = null
     internal val activeFiles: WorkspaceFiles?
         get() = if (current.value.phase == Phase.ACTIVE) session?.files else null
     internal val exchange = DocumentExchange(context, scope) { run ->
@@ -91,6 +95,7 @@ class HostController(
     private fun launchedByPackage(name: String) = context.packageManager.getLaunchIntentForPackage(name) != null
 
     fun refresh() {
+        probedAt = null
         access.refresh()
     }
 
@@ -106,15 +111,25 @@ class HostController(
             }
         }
         if (value != Access.GRANTED) {
+            probedAt = null
             probeJob?.cancel()
             if (current.value.backend == Backend.AVF && current.value.busy) connectionLost()
             current.update { it.copy(probe = initialProbe() ?: Probe(Capability.UNCHECKED), disk = null) }
+            releaseIfIdle()
         } else if (foreground && !current.value.busy && !current.value.deleting) {
-            probe()
+            if (probedAt?.let { SystemClock.elapsedRealtime() - it < 60000 } != true) probe()
         }
     }
 
+    private fun releaseIfIdle() {
+        val state = current.value
+        if (state.deleting || state.busy && state.backend == Backend.AVF) return
+        service = null
+        access.releaseService()
+    }
+
     private fun connectionLost() {
+        probedAt = null
         service = null
         probeJob?.cancel()
         if (current.value.backend == Backend.AVF && current.value.busy) {
@@ -158,10 +173,13 @@ class HostController(
                 val eligible = if (result.capability == Capability.CUSTOM_CANDIDATE && limit != null) {
                     limit.copy(detail = result.detail)
                 } else result
+                probedAt = SystemClock.elapsedRealtime()
                 current.update { it.copy(probe = eligible, disk = disk) }
             } catch (e: Exception) {
                 if (e is CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
                 current.update { it.copy(probe = Probe(Capability.UNAVAILABLE, e.describe())) }
+            } finally {
+                releaseIfIdle()
             }
         }
     }
@@ -186,7 +204,7 @@ class HostController(
 
     fun deleteDisk() {
         val state = current.value
-        if (state.busy || state.deleting || state.disk != true) return
+        if (state.busy || state.deleting || state.disk != true || state.probe.capability == Capability.CHECKING) return
         current.update { it.copy(deleting = true) }
         scope.launch {
             try {
@@ -197,8 +215,16 @@ class HostController(
                 current.update { it.copy(error = "删除失败 · ${e.describe()}") }
             } finally {
                 current.update { it.copy(deleting = false) }
+                releaseIfIdle()
             }
         }
+    }
+
+    /** A quick VM rejection or an immediate stop must not tear down a service
+     * before Android has observed its startForeground call. */
+    internal fun serviceReady(run: Long): Boolean {
+        if (run != current.value.runId) return false
+        return serviceStarting?.complete(Unit) == true
     }
 
     fun start() {
@@ -216,9 +242,15 @@ class HostController(
         }
         scope.launch {
             var problem: String? = null
+            val ready = CompletableDeferred<Unit>()
+            serviceStarting = ready
+            val intent = Intent(context, SessionService::class.java)
+                .putExtra(SessionService.RUN_ID, current.value.runId)
             try {
-                context.startForegroundService(Intent(context, SessionService::class.java))
-                problem = runOne(target)
+                checkNotNull(context.startForegroundService(intent)) { "无法启动前台服务" }
+                checkNotNull(withTimeoutOrNull(15000) { ready.await() }) { "前台服务未就绪" }
+                serviceStarting = null
+                if (!userStopped) problem = runOne(target)
                 if (target == Backend.AVF && problem != null && state.preference == Preference.AUTO &&
                     !userStopped && current.value.phase in listOf(Phase.PREPARING, Phase.BOOTING)) {
                     // Never forward pending guest input to the local Android user.
@@ -228,20 +260,24 @@ class HostController(
                         it.copy(backend = Backend.NATIVE, phase = Phase.PREPARING, fallback = problem,
                             progress = "正在启动兼容模式", runId = it.runId + 1)
                     }
+                    releaseIfIdle()
                     problem = runOne(Backend.NATIVE)
                 }
             } catch (e: Exception) {
                 problem = e.describe()
             } finally {
+                serviceStarting = null
                 timeout?.cancel()
-                context.stopService(Intent(context, SessionService::class.java))
+                if (ready.isCompleted) context.stopService(intent)
                 val message = if (userStopped) null else reason ?: problem
                 current.update {
                     it.copy(phase = if (message == null) Phase.IDLE else Phase.FAILED, progress = "",
                         error = message, started = 0, online = false, ableToForceStop = false)
                 }
                 image.value = null
-                if (current.value.access == Access.GRANTED && foreground) probe()
+                if (target == Backend.AVF) probedAt = null
+                if (probedAt == null && current.value.access == Access.GRANTED && foreground) probe()
+                else if (target == Backend.AVF) releaseIfIdle()
             }
         }
     }

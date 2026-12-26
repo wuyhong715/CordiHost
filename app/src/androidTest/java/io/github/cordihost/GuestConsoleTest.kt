@@ -46,7 +46,15 @@ class GuestConsoleTest {
         machine.reject = true
         try {
             compose.runOnUiThread { host.preference(Preference.AVF) }
-            compose.waitUntil(15000) { host.state.value.selection == Backend.AVF }
+            repeat(2) {
+                compose.waitUntil(15000) { host.state.value.selection == Backend.AVF && !machine.bound }
+                compose.runOnUiThread {
+                    host.start()
+                    host.stop()
+                }
+                compose.waitUntil(15000) { host.state.value.phase == Phase.IDLE }
+            }
+            compose.waitUntil(15000) { host.state.value.selection == Backend.AVF && !machine.bound }
             compose.onNodeWithText("启动虚拟机").performClick()
             compose.waitUntil(15000) { host.state.value.phase == Phase.FAILED }
             assertEquals("模拟设备拒绝创建虚拟机", host.state.value.error)
@@ -57,6 +65,7 @@ class GuestConsoleTest {
             compose.waitUntil(20000) { host.state.value.phase == Phase.ACTIVE }
             assertEquals(Backend.NATIVE, host.state.value.backend)
             assertEquals("模拟设备拒绝创建虚拟机", host.state.value.fallback)
+            assertFalse(machine.bound)
             assertOutput(host, "id -u", android.os.Process.myUid().toString())
         } finally {
             compose.runOnUiThread { host.stop() }
@@ -78,6 +87,7 @@ class GuestConsoleTest {
             compose.waitUntil(260000) { host.state.value.phase in listOf(Phase.FAILED, Phase.ACTIVE) }
             val state = host.state.value
             assertEquals("${state.error} ${state.diagnostic}", Phase.ACTIVE, state.phase)
+            assertTrue(machine.bound)
             compose.waitUntil(20000) { host.state.value.online }
             compose.waitUntil(15000) {
                 compose.onAllNodesWithContentDescription("图形桌面").fetchSemanticsNodes().isNotEmpty()
@@ -125,8 +135,7 @@ class GuestConsoleTest {
             assertOutput(host,
                 "for i in {1..25}; do test -f /tmp/desktop-input && break; sleep 1; done; test -f /tmp/desktop-input && echo INPUT-''OK",
                 "INPUT-OK")
-            // Keep the Compose clock moving for the panel's periodic frame requests.
-            compose.mainClock.advanceTimeBy(500)
+            waitForDesktop(host, afterInput = true)
             captureRenderedScreen("android-desktop.png")
             compose.runOnUiThread {
                 compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -135,7 +144,7 @@ class GuestConsoleTest {
             compose.onNodeWithContentDescription("返回终端").performClick()
             compose.onNodeWithContentDescription("停止会话").performClick()
             compose.onNodeWithText("停止").performClick()
-            compose.waitUntil(50000) { host.state.value.phase == Phase.IDLE }
+            compose.waitUntil(50000) { host.state.value.phase == Phase.IDLE && !machine.bound }
         } finally {
             compose.runOnUiThread {
                 host.stop()
@@ -145,7 +154,7 @@ class GuestConsoleTest {
         }
     }
 
-    private fun waitForDesktop(host: HostController) {
+    private fun waitForDesktop(host: HostController, afterInput: Boolean = false) {
         val deadline = SystemClock.elapsedRealtime() + 60000
         val region = IntArray(800 * 160)
         var previous: Bitmap? = null
@@ -158,7 +167,7 @@ class GuestConsoleTest {
             val frame = host.desktop.value ?: continue
             if (frame === previous) continue
             previous = frame
-            frame.getPixels(region, 0, 800, 90, 95, 800, 160)
+            frame.getPixels(region, 0, 800, 90, if (afterInput) 163 else 95, 800, 160)
             if (region.count { Color.green(it) > 150 } > 250) {
                 ready = true
                 break
@@ -192,12 +201,17 @@ class GuestConsoleTest {
     /** The reverse port exists only in the disposable CI emulator. */
     private class QemuAccess(val update: (Access) -> Unit) : VmAccess, IVirtualMachineHost.Stub() {
         @Volatile var reject = false
+        @Volatile var bound = false
         private var socket: Socket? = null
         override fun listen() = Unit
         override fun foreground(value: Boolean) { if (value) refresh() }
         override fun refresh() = update(Access.GRANTED)
         override fun request() = refresh()
-        override suspend fun service(): IVirtualMachineHost = this
+        override suspend fun service(): IVirtualMachineHost {
+            bound = true
+            return this
+        }
+        override fun releaseService() { bound = false }
         override fun probe() = "0\nOnly non-protected VMs are supported."
         override fun hasDisk(instance: String) = false
         override fun deleteDisk(instance: String) = error("Not a persistent VM")

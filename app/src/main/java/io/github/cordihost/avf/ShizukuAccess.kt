@@ -20,6 +20,8 @@ interface VmAccess : AutoCloseable {
     fun refresh()
     fun request()
     suspend fun service(): IVirtualMachineHost
+    /** Release the operation-specific process without revoking user consent. */
+    fun releaseService() {}
 }
 
 /** All listener callbacks and changes to the connection run on the main thread. */
@@ -132,7 +134,7 @@ class ShizukuAccess(
             Shizuku.bindUserService(args, next)
             withTimeout(12000) { promise.await() }
         } catch (failure: Exception) {
-            if (pending === promise) release()
+            if (pending === promise) releaseService()
             throw failure
         }
     }
@@ -144,7 +146,7 @@ class ShizukuAccess(
         onLoss()
     }
 
-    private fun release() {
+    override fun releaseService() {
         val old = connection
         connection = null
         pending?.cancel()
@@ -157,7 +159,7 @@ class ShizukuAccess(
         Shizuku.removeBinderReceivedListener(received)
         Shizuku.removeBinderDeadListener(dead)
         Shizuku.removeRequestPermissionResultListener(result)
-        release()
+        releaseService()
     }
 
     private companion object {

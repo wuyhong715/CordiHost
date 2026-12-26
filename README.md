@@ -4,6 +4,14 @@
 
 CordiHost 是独立开发的 Android 图形 Linux 宿主。手机端负责权限、虚拟机、终端和显示。未来的 Agent 可以作为普通 Linux 程序安装，宿主没有绑定某一家模型服务，也不包含聊天客户端。
 
+<p align="center">
+  <a href="docs/workspace.webp"><img src="docs/workspace.webp" width="14%" alt="没有安装 Shizuku 时的本机工作区"></a>
+  <a href="docs/terminal.webp"><img src="docs/terminal.webp" width="14%" alt="ARM64 Debian 终端和中文文件"></a>
+  <a href="docs/desktop.webp"><img src="docs/desktop.webp" width="69%" alt="横屏模式下的 IceWM 和 XTerm"></a>
+</p>
+
+以上是 Android 15 模拟器截图，点图可放大。终端和桌面连接到 QEMU 上运行的 ARM64 Debian，真机 AVF 支持情况仍需在设备上验证。
+
 ## 第一次使用
 
 1. 从 [GitHub Actions](https://github.com/wuyhong715/CordiHost/actions/workflows/host.yml) 中选择一次成功运行，在 Artifacts 下载 `CordiHost-debug`。解压后安装 `CordiHost.apk`。目前提供调试签名测试包。
@@ -44,12 +52,12 @@ tar -czf ~/Share/result.tar.gz -C ~/project .
 ## 运行边界
 
 - 系统 Shell 必须能使用 `MANAGE_VIRTUAL_MACHINE` 和 `USE_CUSTOM_VIRTUAL_MACHINE`。仅有 AVF 特性、系统 Linux 终端或 `/dev/kvm` 都不足以判定能启动。仅支持受保护虚拟机的设备无法使用这个自定义内核。请在「环境设置 → 设备诊断」看实际检测结果。
-- 首版选用现成 Shizuku，宿主不保存 ADB 配对密钥。无线调试模式在设备重启后一般需要重新启动 Shizuku。若已启动的 Shizuku 使用 Root 身份，宿主还会要求单独确认。普通应用进程和本机 PTY 保持应用 UID。
+- 首版选用现成 Shizuku，宿主不保存 ADB 配对密钥。无线调试模式在设备重启后一般需要重新启动 Shizuku。若已启动的 Shizuku 使用 Root 身份，宿主还会要求单独确认。普通应用进程和本机 PTY 保持应用 UID。AVF 控制进程只在检测、磁盘管理或运行虚拟机时绑定，可以在 Shizuku 的应用管理中撤销授权。
 - AIDL 只接受固定的探测、启动、停止、磁盘查询与删除操作。配置文件和可执行路径由服务生成。只读取 APK 内的已校验镜像。终端输入发往来宾串口或本机 PTY，不能用来操作 Shizuku Shell。来宾用户为 `cordi`，允许在虚拟机内使用 `sudo`。
 - Debian 是非保护虚拟机。磁盘位于 `/data/local/tmp/cordihost-<应用UID>-<随机实例ID>/`，目录权限为 0700。有同等调试权限的工具仍可访问，系统清理临时目录也可能删除它。重要资料应另行备份。卸载应用不会自动删除此目录，卸载或更换签名前请先在设置中清理。不同 CI 调试签名可能无法覆盖安装。
 - 在「环境设置」中可选择允许 Debian 通过手机网络访问公网域名的 TCP 443 端口。默认关闭，应用会记住选择，代理只在会话内生效。来宾有环回地址上的 HTTP CONNECT 代理，手机端按解析结果限制目的地址。APT 已配置代理，其他软件需要支持 `HTTPS_PROXY`。不提供通用网卡、局域网访问、入站端口、UDP 或完整 DNS。手机端不终止 TLS。
 - 本机兼容环境直接运行 APK 随附的原生工具，不依赖 PRoot。Git 提供内置命令和 HTTPS 传输，未附带 SSH、Perl 与外部 Git 脚本。它没有 Debian 的 glibc 和 apt，也不兼容整个 Termux 软件仓库。只运行可信命令，程序可使用手机网络并读写本应用自己的数据。设置里的 HTTPS 开关只影响 Debian。
-- 会话使用前台服务，在应用被强制停止、系统回收或 Shizuku 意外退出时仍可能中断。图形模式以按需 JPEG 帧传输，适合图形工具和轻量桌面，不支持 GPU 直通。
+- 会话使用前台服务。在「环境设置 → 会话通知」可选开启通知，下次启动后可从通知栏返回或停止。应用被强制停止、系统回收或 Shizuku 意外退出仍可能导致中断。图形模式以按需 JPEG 帧传输，适合图形工具和轻量桌面，不支持 GPU 直通。
 
 ## 开发与验证
 

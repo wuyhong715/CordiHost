@@ -5,6 +5,8 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.OsConstants
 import io.github.cordihost.terminal.SharedFile
 import io.github.cordihost.terminal.WorkspaceFiles
 import java.io.File
@@ -114,6 +116,12 @@ internal class DocumentExchange(
                     is CancellationException -> "已取消"
                     is IllegalArgumentException, is IllegalStateException -> failure.message ?: "文件操作失败"
                     is SecurityException -> "文件访问权限不足，请重新选择"
+                    is ErrnoException -> when (failure.errno) {
+                        OsConstants.ENOSPC -> "存储空间不足"
+                        OsConstants.EACCES, OsConstants.EPERM -> "系统不允许访问这个文件"
+                        OsConstants.ENOENT -> "文件已移动或删除，请刷新"
+                        else -> "文件操作失败 · 错误码 ${failure.errno}"
+                    }
                     is IOException -> "无法读写文件，请检查连接和可用空间"
                     else -> "文件操作失败，请刷新后重试"
                 }

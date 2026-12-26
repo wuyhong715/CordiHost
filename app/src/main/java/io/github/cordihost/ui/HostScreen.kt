@@ -1,10 +1,16 @@
 package io.github.cordihost.ui
 
+import android.Manifest
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +31,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.cordihost.host.*
 
@@ -397,7 +405,8 @@ private fun Details(
                     color = Muted, fontSize = 14.sp, lineHeight = 22.sp
                 )
                 if (state.disk == true) {
-                    TextButton(wipe, enabled = !state.busy && !state.deleting) {
+                    TextButton(wipe, enabled = !state.busy && !state.deleting &&
+                            state.probe.capability != Capability.CHECKING) {
                         Mark(Glyph.Trash, tint = if (state.busy) Muted else Alert)
                         Spacer(Modifier.width(6.dp))
                         Text(if (state.deleting) "正在删除" else "删除虚拟磁盘", color = if (state.busy) Muted else Alert)
@@ -405,6 +414,7 @@ private fun Details(
                 } else Text(if (state.disk == false) "尚未创建磁盘" else "授权后检查磁盘", color = Muted)
             }
             Prerequisites(state, host, allowRoot)
+            NotificationPreferences()
             Section("兼容终端") {
                 Text("提供 BusyBox、Git、curl 和 ripgrep（rg）。主目录保存在应用私有空间，与 Debian 磁盘分开。命令使用应用权限，可通过手机网络联网。",
                     color = Muted, fontSize = 14.sp, lineHeight = 22.sp)
@@ -432,6 +442,42 @@ private fun Details(
             }
             Text("CordiHost  0.1.0", fontSize = 13.sp, color = Muted, modifier = Modifier.padding(bottom = 24.dp))
         }
+    }
+}
+
+/** Optional. Never compete with the initial Shizuku consent dialog. */
+@Composable
+private fun NotificationPreferences() {
+    val context = LocalContext.current
+    val manager = remember(context) { context.getSystemService(NotificationManager::class.java) }
+    fun enabled() = manager.areNotificationsEnabled() &&
+        manager.getNotificationChannel(SessionService.CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+    var allowed by remember { mutableStateOf(enabled()) }
+    var asked by rememberSaveable { mutableStateOf(false) }
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        asked = true
+        allowed = enabled()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { allowed = enabled() }
+    val canRequest = Build.VERSION.SDK_INT >= 33 && !allowed && !asked &&
+        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    Section("会话通知") {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Indicator(if (allowed) "已开启" else "未开启", if (allowed) Mint else Muted, Modifier.weight(1f))
+            TextButton({
+                if (canRequest && Build.VERSION.SDK_INT >= 33) {
+                    request.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    val settings = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    runCatching { context.startActivity(settings) }.onFailure {
+                        Toast.makeText(context, "请在系统设置中管理 CordiHost 通知", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }) { Text(if (canRequest) "允许通知" else "通知设置") }
+        }
+        Text("开启后，下次启动会话时可从通知栏返回终端或停止会话。关闭通知仍可使用终端。",
+            color = Muted, fontSize = 14.sp, lineHeight = 22.sp)
     }
 }
 

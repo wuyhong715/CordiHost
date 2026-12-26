@@ -1,7 +1,6 @@
 package io.github.cordihost.terminal
 
 import android.os.Process
-import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructStat
@@ -11,6 +10,9 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
@@ -99,13 +101,34 @@ internal class LocalFiles(home: File) : WorkspaceFiles {
                 output.fd.sync()
             }
             currentCoroutineContext().ensureActive()
-            // Atomic create without replacement even if the terminal wrote the same name.
-            Os.link(temporary.path, dest.path)
-        } catch (e: ErrnoException) {
-            if (e.errno == OsConstants.EEXIST) error("存在同名文件，请先重命名")
-            throw e
+            checkDirectory()
+            publish(temporary, dest)
+        } catch (_: FileAlreadyExistsException) {
+            error("存在同名文件，请先重命名")
         } finally {
             temporary.delete()
+        }
+    }
+
+    // Android disallows hard links in the app sandbox. CREATE_NEW is exclusive
+    // even if a terminal process created this destination during the import.
+    private suspend fun publish(temporary: File, dest: File) {
+        var created: StructStat? = null
+        try {
+            Files.newOutputStream(dest.toPath(), StandardOpenOption.WRITE, StandardOpenOption.CREATE_NEW).use { out ->
+                created = Os.lstat(dest.path)
+                temporary.inputStream().use { input ->
+                    stream(input, 65536, {}) { block, n -> out.write(block, 0, n) }
+                }
+            }
+        } catch (error: Exception) {
+            created?.let { original ->
+                runCatching {
+                    val current = Os.lstat(dest.path)
+                    if (current.st_dev == original.st_dev && current.st_ino == original.st_ino) Os.unlink(dest.path)
+                }
+            }
+            throw error
         }
     }
 
