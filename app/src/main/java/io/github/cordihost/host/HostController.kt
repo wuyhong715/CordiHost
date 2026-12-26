@@ -85,7 +85,7 @@ class HostController(
     private var serviceStarting: CompletableDeferred<Unit>? = null
     internal val activeFiles: WorkspaceFiles?
         get() = if (current.value.phase == Phase.ACTIVE) session?.files else null
-    internal val exchange = DocumentExchange(context, scope) { run ->
+    internal val exchange = DocumentExchange(context, scope, { foreground }) { run ->
         if (current.value.runId == run) activeFiles else null
     }
     internal fun networkUsage() = network?.usage()

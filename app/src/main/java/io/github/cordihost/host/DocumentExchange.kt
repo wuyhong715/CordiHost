@@ -26,6 +26,7 @@ internal data class ExchangeState(
     val total: Long? = null,
     val message: String? = null,
     val failed: Boolean = false,
+    val offering: Boolean = false,
     val show: Boolean = false
 )
 
@@ -33,6 +34,7 @@ internal data class ExchangeState(
  * workspace. No Android path or URI is ever passed to an executable. */
 internal class DocumentExchange(
     private val context: Context, private val scope: CoroutineScope,
+    private val foreground: () -> Boolean,
     private val resolve: (Long) -> WorkspaceFiles?
 ) {
     private val resolver = context.contentResolver
@@ -102,6 +104,19 @@ internal class DocumentExchange(
             "已导出 " + file.name
         }
 
+    /** This is a button in the Android file picker. Shell and MCP requests
+     * have their own bridge and must still pass its session and prompt checks. */
+    fun offerCopy(run: Long, file: SharedFile, folder: String, kind: FileActionKind): Boolean {
+        val listing = current.value
+        if (!foreground() || file.directory || folder != listing.folder || file !in listing.items) return false
+        return launch(run, "正在准备副本", folder, listing.cursor, file.bytes, offering = true) { files, progress ->
+            context.offerFileCopy(files, folder, file, kind, progress) {
+                foreground() && resolve(run) === files
+            }
+            "已打开应用选择器"
+        }
+    }
+
     private fun checkDocument(uri: Uri) {
         require(uri.scheme == ContentResolver.SCHEME_CONTENT &&
             DocumentsContract.isDocumentUri(context, uri)) { "请使用系统文件选择器" }
@@ -109,11 +124,12 @@ internal class DocumentExchange(
 
     private fun launch(
         run: Long, title: String, folder: String, cursor: String = "", total: Long? = null,
-        show: Boolean = false, action: suspend (WorkspaceFiles, (Long) -> Unit) -> String?
+        show: Boolean = false, offering: Boolean = false, action: suspend (WorkspaceFiles, (Long) -> Unit) -> String?
     ): Boolean {
         val files = resolve(run) ?: return false
         if (task?.isCompleted == false) return false
-        current.update { it.copy(working = title, bytes = 0, total = total, message = null, failed = false, show = show) }
+        current.update { it.copy(working = title, bytes = 0, total = total, message = null, failed = false,
+            offering = offering, show = show) }
         // Store the owner before a small local copy can complete. Its result
         // and cancellation are applied only to this particular operation.
         val operation = scope.launch(start = CoroutineStart.LAZY) {
@@ -148,7 +164,8 @@ internal class DocumentExchange(
                 }
                 if (task === job && resolve(run) === files) {
                     val detail = if (title == "正在导出") "。目标可能包含不完整的文件" else ""
-                    current.update { it.copy(working = null, message = reason + detail, failed = failure !is CancellationException) }
+                    current.update { it.copy(working = null, offering = false,
+                        message = reason + detail, failed = failure !is CancellationException) }
                 }
                 if (failure is CancellationException) throw failure
             }

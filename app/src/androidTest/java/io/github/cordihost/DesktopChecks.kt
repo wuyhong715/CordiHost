@@ -1,10 +1,14 @@
 package io.github.cordihost
 
+import android.app.Activity
+import android.app.Instrumentation
 import android.content.ClipboardManager
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import android.view.InputDevice
@@ -13,10 +17,12 @@ import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
+import androidx.core.content.IntentCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.cordihost.host.*
 import java.io.ByteArrayOutputStream
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 
@@ -198,6 +204,67 @@ internal class DesktopChecks(
         window("Mousepad", editor.id)
         repaint()
         captureRenderedScreen("desktop-portrait.png")
+        checkFileActions(file, expected)
+    }
+
+    /** Inspect the chooser before Android starts any other application.
+     * Both Android actions use the real text saved by Mousepad in Debian. */
+    private fun checkFileActions(name: String, expected: String) {
+        assertFalse(host.state.value.bridgeEnabled)
+        val chooser = AtomicReference<Intent?>()
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action != Intent.ACTION_CHOOSER) return null
+                chooser.set(intent)
+                return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+        }
+        test.addMonitor(monitor)
+        try {
+            button("文件交换")
+            val more = "更多操作 · $name"
+            until("desktop exchange lists the saved file", 15000) {
+                compose.onAllNodesWithContentDescription(more).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("在桌面查看共享目录").assertIsDisplayed()
+            compose.onNodeWithContentDescription(more).performScrollTo().performClick()
+            captureRenderedScreen("desktop-file-copy.png")
+            compose.onNodeWithText("取消").performClick()
+            assertNull(chooser.get())
+            val copies = mutableSetOf<Uri>()
+            for ((label, action) in listOf("用手机应用打开" to Intent.ACTION_VIEW, "分享副本" to Intent.ACTION_SEND)) {
+                compose.onNodeWithContentDescription(more).performScrollTo().performClick()
+                compose.onNodeWithText(label).performScrollTo().performClick()
+                until("individual $action copy", 18000) {
+                    chooser.get() != null && host.exchange.state.value.working == null
+                }
+                val outer = checkNotNull(chooser.getAndSet(null))
+                val intent = checkNotNull(IntentCompat.getParcelableExtra(outer, Intent.EXTRA_INTENT, Intent::class.java))
+                assertEquals(action, intent.action)
+                assertEquals("text/plain", intent.type)
+                val forbidden = Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                for (part in listOf(outer, intent)) {
+                    assertEquals(0, part.flags and forbidden)
+                    assertTrue(part.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+                }
+                val uri = checkNotNull(if (action == Intent.ACTION_VIEW) intent.data else
+                    IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+                assertTrue(copies.add(uri))
+                assertEquals("content", uri.scheme)
+                assertEquals(context.packageName + ".handoff", uri.authority)
+                assertEquals(name, uri.lastPathSegment)
+                assertEquals(1, intent.clipData!!.itemCount)
+                assertEquals(uri, intent.clipData!!.getItemAt(0).uri)
+                val value = context.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText().trim() }
+                assertEquals(expected, value)
+                assertFalse(host.state.value.bridgeEnabled)
+            }
+            compose.onNodeWithText("关闭").performClick()
+        } finally {
+            test.removeMonitor(monitor)
+        }
+        surface().assertIsDisplayed()
     }
 
     fun checkLauncher() {

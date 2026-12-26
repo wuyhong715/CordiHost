@@ -24,10 +24,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.cordihost.host.DocumentExchange
+import io.github.cordihost.host.FileActionKind
 import io.github.cordihost.terminal.SharedFile
 
 @Composable
-internal fun FileAction(exchange: DocumentExchange, run: Long, modern: Boolean) {
+internal fun FileAction(exchange: DocumentExchange, run: Long, modern: Boolean, viewShare: (() -> Unit)? = null) {
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     val data by exchange.state.collectAsStateWithLifecycle()
@@ -36,6 +37,7 @@ internal fun FileAction(exchange: DocumentExchange, run: Long, modern: Boolean) 
     var exportName by rememberSaveable { mutableStateOf("") }
     var exportSize by rememberSaveable { mutableLongStateOf(0) }
     var exportFolder by rememberSaveable { mutableStateOf("") }
+    var selected by remember(run, data.folder) { mutableStateOf<SharedFile?>(null) }
 
     val source = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty() && run == pickerRun) exchange.importDocuments(run, uris)
@@ -53,6 +55,7 @@ internal fun FileAction(exchange: DocumentExchange, run: Long, modern: Boolean) 
     LaunchedEffect(data.show) {
         if (data.show) {
             keyboard?.hide()
+            selected = null
             open = true
             exchange.shown()
         }
@@ -71,8 +74,23 @@ internal fun FileAction(exchange: DocumentExchange, run: Long, modern: Boolean) 
     })
     if (!open) return
     val idle = data.working == null
+    val chosen = selected
+    if (chosen != null && idle && chosen in data.items) {
+        FileCopyDialog(chosen, data.folder, { selected = null }) { action ->
+            selected = null
+            if (!exchange.offerCopy(run, chosen, data.folder, action)) {
+                Toast.makeText(context, "请刷新文件列表后再试", Toast.LENGTH_SHORT).show()
+            }
+        }
+        return
+    }
+    fun dismiss() {
+        if (exchange.state.value.offering) exchange.cancel()
+        selected = null
+        open = false
+    }
     AlertDialog(
-        onDismissRequest = { open = false },
+        onDismissRequest = ::dismiss,
         title = { Text("文件交换") },
         text = {
             Column(
@@ -86,7 +104,7 @@ internal fun FileAction(exchange: DocumentExchange, run: Long, modern: Boolean) 
                         color = TextMain, fontFamily = FontFamily.Monospace)
                     if (idle) IconAction(Glyph.Refresh, "刷新文件", { exchange.refresh(run) })
                 }
-                Text("可多选导入到当前目录。点击文件保存到手机，点击文件夹进入下一级。",
+                Text("点文件保存到手机，点右侧更多可打开或分享副本。支持多选导入。",
                     color = Muted, fontSize = 14.sp, lineHeight = 21.sp)
                 Button(
                     onClick = { launchPicker { source.launch(arrayOf("*/*")) } },
@@ -94,6 +112,16 @@ internal fun FileAction(exchange: DocumentExchange, run: Long, modern: Boolean) 
                     enabled = idle, shape = RoundedCornerShape(13.dp)
                 ) {
                     Text("从手机导入")
+                }
+                if (viewShare != null) {
+                    OutlinedButton({
+                        dismiss()
+                        viewShare()
+                    }, modifier = Modifier.fillMaxWidth(), enabled = idle, shape = RoundedCornerShape(13.dp)) {
+                        Mark(Glyph.Desktop, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("在桌面查看共享目录")
+                    }
                 }
                 data.working?.let { title ->
                     val size = data.total ?: 0
@@ -128,14 +156,16 @@ internal fun FileAction(exchange: DocumentExchange, run: Long, modern: Boolean) 
                                 exportSize = file.bytes
                                 exportFolder = data.folder
                                 launchPicker { destination.launch(file.name) }
-                            }.padding(12.dp), verticalAlignment = Alignment.CenterVertically
+                            }.padding(start = 12.dp, end = 5.dp, top = 6.dp, bottom = 6.dp)
+                            .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(file.name, maxLines = 2, color = TextMain, overflow = TextOverflow.Ellipsis)
                             Text(if (file.directory) "文件夹" else Formatter.formatShortFileSize(context, file.bytes),
                                 fontSize = 12.sp, color = Muted)
                         }
-                        Mark(if (file.directory) Glyph.Folder else Glyph.Download, Modifier.padding(start = 10.dp), tint = Mint)
+                        Mark(if (file.directory) Glyph.Folder else Glyph.Download, Modifier.padding(horizontal = 9.dp), tint = Mint)
+                        if (!file.directory && idle) IconAction(Glyph.More, "更多操作 · ${file.name}", { selected = file })
                     }
                 }
                 if (data.items.size == SharedFile.PAGE) TextButton({
@@ -143,9 +173,36 @@ internal fun FileAction(exchange: DocumentExchange, run: Long, modern: Boolean) 
                 }, enabled = idle) { Text("下一页") }
             }
         },
-        confirmButton = { TextButton({ open = false }) { Text("关闭") } },
+        confirmButton = { TextButton(::dismiss) { Text("关闭") } },
         dismissButton = {
             if (!idle) TextButton({ exchange.cancel() }) { Text("取消传输", color = Alert) }
         }
+    )
+}
+
+@Composable
+private fun FileCopyDialog(
+    file: SharedFile, folder: String, dismiss: () -> Unit, choose: (FileActionKind) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = dismiss, title = { Text("交给手机应用") },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("~/Share/" + (if (folder.isEmpty()) "" else "$folder/") + file.name,
+                    color = TextMain, fontFamily = FontFamily.Monospace)
+                Hint(Formatter.formatShortFileSize(LocalContext.current, file.bytes) +
+                    " · 将在手机缓存中生成副本。所选应用只能临时读取副本，原文件保持不变。")
+                Button({ choose(FileActionKind.OPEN) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Mark(Glyph.External, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("用手机应用打开")
+                }
+                OutlinedButton({ choose(FileActionKind.SHARE) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("分享副本")
+                }
+            }
+        },
+        confirmButton = { TextButton(dismiss) { Text("取消") } }
     )
 }

@@ -1,25 +1,19 @@
 package io.github.cordihost.agent
 
-import android.content.ClipData
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
-import androidx.core.content.FileProvider
 import androidx.core.net.toUri
-import io.github.cordihost.MainActivity
+import io.github.cordihost.host.FileActionKind
 import io.github.cordihost.host.HostState
+import io.github.cordihost.host.offerFileCopy
+import io.github.cordihost.host.showAppChooser
 import io.github.cordihost.host.PreviewPort
 import io.github.cordihost.host.RuntimePolicy
 import io.github.cordihost.terminal.NetworkUsage
 import io.github.cordihost.terminal.WorkspaceFiles
-import java.io.File
 import java.net.URI
-import java.nio.file.Files
-import java.nio.file.LinkOption.NOFOLLOW_LINKS
-import java.nio.file.StandardOpenOption.CREATE_NEW
-import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.*
@@ -236,49 +230,13 @@ internal class AgentBridge(
         check(!item.directory) { "应用间分享仅支持单个文件，请先打包目录" }
         confirm(if (view) "用其他应用打开文件？" else "分享文件给其他应用？",
             "~/Share/$local\n" + item.bytes + " 字节\n只向所选应用提供此文件副本的临时读取权限。")
-        val cache = File(context.cacheDir, "agent-out")
-        cache.mkdir()
-        check(Files.isDirectory(cache.toPath(), NOFOLLOW_LINKS)) { "分享缓存目录不可用" }
-        // Only generated, short-lived copies are exposed by FileProvider.
-        val expiry = System.currentTimeMillis() - 24L * 3600 * 1000
-        cache.listFiles()?.filter { it.lastModified() < expiry }?.forEach(::removeCopy)
-        check(item.bytes <= cache.usableSpace) { "手机缓存空间不足" }
-        val dir = File(cache, UUID.randomUUID().toString())
-        check(dir.mkdir())
-        try {
-            val copy = File(dir, item.name)
-            Files.newOutputStream(copy.toPath(), CREATE_NEW).use { output ->
-                workspace.get(item, output, local.substringBeforeLast('/', "")) { count.progress(it) }
-            }
-            val uri = FileProvider.getUriForFile(context, context.packageName + ".handoff", copy)
-            val mime = mediaType(item.name)
-            val intent = if (view) Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
-                else Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
-            intent.clipData = ClipData.newRawUri(item.name, uri)
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            launchChooser(intent)
-            return JSONObject().put("chooserOpened", true)
-        } catch (failure: Exception) {
-            removeCopy(dir)
-            throw failure
+        val action = if (view) FileActionKind.OPEN else FileActionKind.SHARE
+        context.offerFileCopy(workspace, local.substringBeforeLast('/', ""), item, action, count::progress) {
+            foreground() && state().bridgeEnabled && files() === workspace
         }
+        return JSONObject().put("chooserOpened", true)
     }
 
-    private fun removeCopy(dir: File) {
-        if (runCatching { UUID.fromString(dir.name).toString() }.getOrNull() != dir.name ||
-            !Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS)) return
-        dir.listFiles()?.forEach {
-            if (Files.isRegularFile(it.toPath(), NOFOLLOW_LINKS)) it.delete()
-        }
-        dir.delete()
-    }
-
-    private suspend fun launchChooser(intent: Intent) = withContext(Dispatchers.Main.immediate) {
-        check(foreground() && state().bridgeEnabled) { "请将 CordiHost 保持在前台" }
-        val chooser = Intent.createChooser(intent, "选择应用").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (intent.action == Intent.ACTION_SEND) {
-            chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, MainActivity::class.java)))
-        }
-        context.startActivity(chooser)
-    }
+    private suspend fun launchChooser(intent: Intent) =
+        context.showAppChooser(intent) { foreground() && state().bridgeEnabled }
 }

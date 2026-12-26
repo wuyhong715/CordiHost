@@ -97,10 +97,12 @@ internal fun CordiHost(host: HostController, share: IncomingShare? = null, consu
                 )
                 Page.TERMINAL -> TerminalPanel(state, host, back, { page = Page.DESKTOP }, stop, agent)
                 Page.AGENT -> AgentScreen(host, state, back)
-                Page.DESKTOP -> DesktopPanel(state, host, back, appToOpen) { appToOpen = null }
+                Page.DESKTOP -> DesktopPanel(state, host, back, agent, appToOpen) { appToOpen = null }
             }
         }
-        if (confirmation == null) RequestDialogs(state, host, share, consumed) { page = Page.TERMINAL }
+        if (confirmation == null) RequestDialogs(state, host, share, consumed) {
+            if (page != Page.DESKTOP) page = Page.TERMINAL
+        }
         confirmation?.let { action ->
             val (title, description) = when (action) {
                 Confirmation.STOP -> "停止当前会话？" to if (state.backend != Backend.NATIVE)

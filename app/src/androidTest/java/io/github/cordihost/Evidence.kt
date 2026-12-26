@@ -52,7 +52,7 @@ internal fun captureRenderedScreen(name: String, contentReady: (Bitmap) -> Boole
             val region = when (name) {
                 "android-desktop.png" -> if (screen.width > screen.height) 150 until 600 else 321 until 465
                 "exchange.png" -> 200 until 620
-                "consent.png", "incoming.png" -> 305 until 520
+                "consent.png", "incoming.png", "desktop-file-copy.png" -> 305 until 520
                 "preview.png" -> 490 until 755
                 "browser.png" -> 40 until 400
                 "home.png" -> 130 until 450

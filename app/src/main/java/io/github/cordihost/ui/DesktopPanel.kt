@@ -40,7 +40,8 @@ private enum class DesktopSheet { APPS, WINDOWS, SETTINGS, CLIPBOARD }
 
 @Composable
 internal fun DesktopPanel(
-    state: HostState, host: HostController, back: () -> Unit, initialApp: String?, consumed: () -> Unit
+    state: HostState, host: HostController, back: () -> Unit, agent: () -> Unit,
+    initialApp: String?, consumed: () -> Unit
 ) {
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -79,6 +80,16 @@ internal fun DesktopPanel(
     }
     BackHandler(enabled = input || immersive) {
         if (input) open(null) else immersive = false
+    }
+    // Incoming Android shares can arrive with the toolbar hidden or another
+    // dialog on screen. Restore the file button so import progress is visible.
+    LaunchedEffect(host, state.runId) {
+        host.exchange.state.collect {
+            if (it.show) {
+                immersive = false
+                open(null)
+            }
+        }
     }
     ImmersiveBars(immersive)
     LaunchedEffect(lifecycle, ready, initialApp, state.workstation) {
@@ -128,7 +139,8 @@ internal fun DesktopPanel(
                         if (input) open(null) else input = true
                     }, tint = if (input) Mint else TextMain)
                     if (host.activeFiles != null) {
-                        FileAction(host.exchange, state.runId, host.activeFiles?.modern == true)
+                        FileAction(host.exchange, state.runId, host.activeFiles?.modern == true,
+                            if (state.workstation) ({ open(null); launch("share") }) else null)
                     }
                     if (wide) {
                         if (state.workstation) IconAction(Glyph.Paste, "剪贴板", { open(DesktopSheet.CLIPBOARD) })
@@ -215,6 +227,7 @@ internal fun DesktopPanel(
             fit = { surface?.fit(); open(null) },
             zoom = { surface?.zoomIn(); open(null) },
             clipboard = { open(DesktopSheet.CLIPBOARD) },
+            agent = { open(null); agent() },
             refresh = { host.desktopMode(mode); host.requestFrame(true); open(null) },
             close = { open(null) }
         )
@@ -246,7 +259,7 @@ private fun ImmersiveBars(enabled: Boolean) {
 private fun DesktopSettings(
     state: HostState, mode: DesktopMode, selection: DesktopMode?, pad: Boolean,
     select: (DesktopMode?) -> Unit, touchpad: (Boolean) -> Unit, fit: () -> Unit,
-    zoom: () -> Unit, clipboard: () -> Unit, refresh: () -> Unit, close: () -> Unit
+    zoom: () -> Unit, clipboard: () -> Unit, agent: () -> Unit, refresh: () -> Unit, close: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     AlertDialog(
@@ -288,6 +301,13 @@ private fun DesktopSettings(
                         Text("剪贴板")
                     }
                     Hint("中文输入通过 Linux 剪贴板粘贴，会覆盖其中的文本。高分辨率会增加传输量和耗电。")
+                }
+                if (state.bridgeAvailable) {
+                    OutlinedButton(agent, Modifier.fillMaxWidth()) {
+                        Mark(Glyph.Link)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Agent 与目录")
+                    }
                 }
             }
         },
