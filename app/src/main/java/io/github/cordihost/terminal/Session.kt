@@ -94,7 +94,7 @@ class GuestSession(service: IVirtualMachineHost, instance: String, state: HostSt
         val (local, peer) = ParcelFileDescriptor.createSocketPair()
         try {
             peer.use {
-                service.start(instance, state.memory, state.diskGiB, state.matchHost,
+                service.start(instance, state.memory, state.diskGiB, state.cpuCount,
                     state.networkMode == NetworkMode.INTERNET, it)
             }
             connection = local

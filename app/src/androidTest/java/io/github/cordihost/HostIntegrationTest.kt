@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.net.Uri
 import android.os.Process
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.core.content.IntentCompat
@@ -102,11 +103,11 @@ class HostIntegrationTest {
         compose.onNodeWithText("系统磁盘").performClick()
         compose.onNodeWithText("1 TiB").performScrollTo().performClick()
         compose.onNodeWithText("仅 HTTPS").performScrollTo().performClick()
-        assertFalse(host.state.value.matchHost)
+        assertEquals(1, host.state.value.cpuCount)
         assertEquals(1024, host.state.value.diskGiB)
         assertEquals(NetworkMode.HTTPS, host.state.value.networkMode)
         compose.runOnUiThread {
-            host.cpu(initial.matchHost)
+            host.cpu(initial.cpuCount)
             host.diskSize(initial.diskGiB)
             host.networkMode(initial.networkMode)
         }
@@ -197,10 +198,27 @@ class HostIntegrationTest {
             activity.intent = original
         }
         compose.waitUntil(10000) { compose.onAllNodesWithText("导入").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(text, substring = true).assertIsDisplayed()
+        captureRenderedScreen("incoming.png")
         assertEquals(before, imported())
-        compose.onNodeWithText("导入").performClick()
-        compose.waitUntil(12000) { imported().size > before.size && host.exchange.state.value.working == null }
+        compose.onNodeWithText("导入").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) {
+            assertTrue(it.invoke())
+        }
+        try {
+            compose.waitUntil(15000) {
+                val status = host.exchange.state.value
+                status.working == null && (status.failed || imported().size > before.size)
+            }
+            val status = host.exchange.state.value
+            assertFalse(status.message, status.failed)
+            assertTrue(status.message, status.message?.startsWith("已导入 ~/Share/shared-") == true)
+        } catch (failure: Throwable) {
+            captureDiagnostic("incoming-debug.png")
+            val status = host.exchange.state.value
+            throw AssertionError("Import: ${status.working} ${status.message} count=${imported().size}", failure)
+        }
         assertEquals(text, (imported() - before.toSet()).single().readText())
+        android.util.Log.i("CordiCheck", "Verified approved incoming text in Share")
         compose.onNodeWithText("关闭").performClick()
     }
 

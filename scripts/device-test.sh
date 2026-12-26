@@ -6,7 +6,7 @@ capture() {
     adb shell dumpsys activity exit-info io.github.cordihost > evidence/exits.txt || true
     if [[ -n "${log_pid:-}" ]]; then kill "$log_pid" 2>/dev/null || true; fi
     adb exec-out screencap -p > evidence/last-screen.png || true
-    for file in home terminal linux linux-decoded android-desktop exchange agent consent preview folder browser resources browser-debug picker-debug; do
+    for file in home terminal linux linux-decoded android-desktop exchange agent consent preview folder browser resources traffic incoming browser-debug picker-debug incoming-debug; do
         if adb shell run-as io.github.cordihost test -s "files/$file.png"; then
             adb exec-out run-as io.github.cordihost cat "files/$file.png" > "evidence/$file.png"
         fi

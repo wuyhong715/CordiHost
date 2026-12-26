@@ -19,6 +19,10 @@ import io.github.cordihost.host.*
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -86,6 +90,12 @@ class GuestConsoleTest {
                 host.networkMode(NetworkMode.INTERNET)
             }
             compose.waitUntil(15000) { host.state.value.selection == Backend.AVF }
+            assertEquals(4, host.state.value.fixedCpuLimit)
+            compose.onNodeWithContentDescription("环境设置").performClick()
+            compose.onNodeWithText("CPU 拓扑").performClick()
+            compose.onNodeWithText("2 核").performClick()
+            assertEquals(2, host.state.value.cpuCount)
+            compose.onNodeWithContentDescription("返回工作区").performClick()
             compose.onNodeWithText("启动虚拟机").performClick()
             compose.waitUntil(260000) { host.state.value.phase in listOf(Phase.FAILED, Phase.ACTIVE) }
             val state = host.state.value
@@ -97,7 +107,9 @@ class GuestConsoleTest {
                 compose.onAllNodesWithContentDescription("图形桌面").fetchSemanticsNodes().isNotEmpty()
             }
             assertOutput(host, "printf 'client %s %s\\n' \"$(id -un)\" \"$(uname -m)\"", "client cordi aarch64")
+            assertOutput(host, "test \"$(nproc)\" = 2 && echo CPU-''PASS", "CPU-PASS")
             assertOutput(host, "getent ahostsv4 deb.debian.org >/dev/null && echo DNS-''PASS", "DNS-PASS")
+            verifyTcpDns(host)
             assertOutput(host, "curl --noproxy '*' -4 -fsSI --max-time 42 https://deb.debian.org/debian/ >/dev/null && echo TLS-''PASS", "TLS-PASS")
             assertOutput(host, "curl -x http://127.0.0.1:3128 -fsSI --max-time 40 https://deb.debian.org/debian/ >/dev/null && echo PROXY-''PASS", "PROXY-PASS")
             assertOutput(host, "echo persisted > ~/cordihost-test && echo DISK-''OK", "DISK-OK")
@@ -155,21 +167,50 @@ class GuestConsoleTest {
             preview.exceptionOrNull()?.let { android.util.Log.e("CordiCheck", "Preview failed", it) }
             verifyAndroidAgent(host)
             preview.getOrThrow()
+            verifyTraffic()
             compose.onNodeWithContentDescription("停止会话").performClick()
             compose.onNodeWithText("停止").performClick()
             compose.waitUntil(50000) { host.state.value.phase == Phase.IDLE && !machine.bound }
         } finally {
             compose.runOnUiThread {
                 host.stop()
+                host.cpu(RuntimePolicy.MATCH_HOST)
                 host.networkMode(NetworkMode.OFFLINE)
                 host.preference(Preference.AUTO)
             }
         }
     }
 
+    private fun verifyTcpDns(host: HostController) {
+        // Ask the configured virtual resolver for deb.debian.org twice on
+        // one TCP socket. Check the response IDs, QR bit and answer counts.
+        val script = "import socket; " +
+            "q=bytes.fromhex(\"434801000001000000000000036465620664656269616e036f72670000010001\"); " +
+            "s=socket.create_connection((\"198.18.0.2\",53),15); f=s.makefile(\"rb\"); " +
+            "s.sendall((len(q).to_bytes(2,\"big\")+q)*2); " +
+            "answers=[f.read(int.from_bytes(f.read(2),\"big\")) for _ in range(2)]; " +
+            "assert all(a[:2]==q[:2] and a[2]&128 and int.from_bytes(a[6:8],\"big\") for a in answers)"
+        assertOutput(host, "python3 -c '$script' && echo DNSTCP-''PASS", "DNSTCP-PASS")
+    }
+
+    private fun verifyTraffic() {
+        compose.onNodeWithContentDescription("返回工作区").performClick()
+        compose.onNodeWithContentDescription("环境设置").performClick()
+        compose.waitUntil(12000) {
+            compose.onAllNodesWithText("本次公网收发量").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("添加映射").performScrollTo()
+        compose.onNodeWithText("公网接口已启动").assertIsDisplayed()
+        compose.onNodeWithText("本次公网收发量").assertIsDisplayed()
+        captureRenderedScreen("traffic.png")
+        compose.onNodeWithContentDescription("返回工作区").performClick()
+        compose.onNodeWithText("进入终端").performClick()
+    }
+
     private fun verifyPreview(host: HostController) {
         val page = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>CordiHost preview</title><style>body{background:#101416;color:#eaf6f4;padding:12vw 6vw;font:17px sans-serif}h1{font-size:28px}p{color:#8bebca}pre{line-height:1.6}</style><p>127.0.0.1:18765</p><h1>Hello from Debian</h1>"""
-        assertOutput(host, "mkdir -p ~/preview && cp ~/cordihost-test ~/preview/ && echo '$page' > ~/preview/index.html && " +
+        assertOutput(host, "mkdir -p ~/preview && cp ~/cordihost-test ~/preview/ && " +
+            "cp 'Share/测试项目 01.bin' ~/preview/asset.bin && echo '$page' > ~/preview/index.html && " +
             "echo '<pre>' >> ~/preview/index.html && uname -sm >> ~/preview/index.html && " +
             "python3 --version >> ~/preview/index.html && echo '</pre>' >> ~/preview/index.html && echo PAGE-''OK", "PAGE-OK")
         compose.runOnUiThread {
@@ -191,6 +232,11 @@ class GuestConsoleTest {
             assertTrue(response, response.contains("200 OK") && response.trimEnd().endsWith("persisted"))
         }
         try {
+            val before = checkNotNull(host.networkUsage())
+            verifyPreviewTransfers()
+            val after = checkNotNull(host.networkUsage())
+            assertEquals(before.sent, after.sent)
+            assertEquals(before.received, after.received)
             verifyBrowser()
         } finally {
             compose.onNodeWithContentDescription("关闭映射 18765").performClick()
@@ -198,6 +244,28 @@ class GuestConsoleTest {
         }
         assertTrue(host.state.value.previews.isEmpty())
         assertTrue(runCatching { Socket("127.0.0.1", 18765).close() }.isFailure)
+    }
+
+    private fun verifyPreviewTransfers() = runBlocking(Dispatchers.IO) {
+        // A site issues several parallel requests. Exercise more than a
+        // full credit window, including a client half-closing its upload.
+        val expected = ByteArray(327_681) { (it % 251).toByte() }
+        listOf(false, true).map { halfClose ->
+            async {
+                Socket("127.0.0.1", 18765).use { client ->
+                    client.soTimeout = 30000
+                    client.getOutputStream().write("GET /asset.bin HTTP/1.0\r\nHost: localhost\r\n\r\n".toByteArray())
+                    if (halfClose) client.shutdownOutput()
+                    val data = client.getInputStream().readBytes()
+                    val offset = data.size - expected.size
+                    assertTrue("Truncated asset, received ${data.size} bytes", offset in 4..4096)
+                    val header = String(data, 0, offset, Charsets.US_ASCII)
+                    assertTrue(header, header.contains("200 OK") && header.endsWith("\r\n\r\n"))
+                    assertArrayEquals(expected, data.copyOfRange(offset, data.size))
+                }
+            }
+        }.awaitAll()
+        android.util.Log.i("CordiCheck", "Verified parallel preview downloads and TCP half-close")
     }
 
     private fun verifyBrowser() {
@@ -252,6 +320,8 @@ class GuestConsoleTest {
         assertTrue(host.state.value.bridgeEnabled)
         compose.onNodeWithContentDescription("返回").performClick()
         assertOutput(host, "cordi status | grep -q AVF && echo ANDROID-''STATUS", "ANDROID-STATUS")
+        val traffic = """import json,sys; t=json.load(sys.stdin)["publicTraffic"]; assert t["sentBytes"]>0 and t["receivedBytes"]>0 and t["systemDnsQueries"]>=3"""
+        assertOutput(host, "cordi status | python3 -c '$traffic' && echo TRAFFIC-''PASS", "TRAFFIC-PASS")
         assertOutput(host, """echo '{"jsonrpc":"2.0","id":7,"method":"tools/list"}' | cordi mcp | grep -q android_pull && echo MCP-''OK""", "MCP-OK")
         compose.runOnUiThread { host.keys("cordi send 'CordiHost approval test' || touch /tmp/denied\r") }
         compose.waitUntil(15000) { host.agent.activity.value?.prompt != null }
@@ -375,14 +445,18 @@ class GuestConsoleTest {
         override fun releaseService() { bound = false }
         override fun probe() = "0\nOnly non-protected VMs are supported."
         override fun diskCapacity(instance: String) = 0
+        override fun fixedCpuLimit() = 4
         override fun deleteDisk(instance: String) = error("Not a persistent VM")
         override fun stop() = close()
         override fun destroy() = close()
         override fun close() { socket?.close() }
 
-        override fun start(instance: String, memoryMiB: Int, diskGiB: Int, matchHost: Boolean,
+        override fun start(instance: String, memoryMiB: Int, diskGiB: Int, cpuCount: Int,
                            internet: Boolean, console: ParcelFileDescriptor) {
             check(!reject) { "模拟设备拒绝创建虚拟机" }
+            check(cpuCount == 2 && memoryMiB == 1536 && diskGiB == 16 && internet) {
+                "Resource request differs from the QEMU fixture"
+            }
             val link = Socket("10.0.2.2", 14765).apply { tcpNoDelay = true }
             socket = link
             val fromApp = ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(console.fileDescriptor))

@@ -21,6 +21,21 @@ object RuntimePolicy {
     val memoryChoices = listOf(1024, 1536, 2048, 3072, 4096, 6144, 8192, 10240, 12288, 16384, 20480, 24576, 32768)
     val diskChoices = listOf(4, 8, 16, 32, 64, 128, 256, 512, 1024)
     const val GIB = 1024L * 1024 * 1024
+    const val MATCH_HOST = 0
+
+    /** The two original values work across AVF revisions. Fixed counts
+     * above one require a newer vm parser and enough host processors. */
+    fun topology(count: Int, fixedLimit: Int): String {
+        require(fixedLimit >= 1 && count in MATCH_HOST..fixedLimit)
+        return when (count) {
+            MATCH_HOST -> "match_host"
+            1 -> "one_cpu"
+            else -> "cpu_count=$count"
+        }
+    }
+
+    fun fixedCpuLimit(processors: Int, countHelp: Int?, invalidHelp: Int?): Int =
+        if (processors > 1 && countHelp == 0 && invalidHelp == 2) processors else 1
 
     fun diskBytes(gib: Int): Long {
         require(gib in diskChoices)

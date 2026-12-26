@@ -19,9 +19,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+
+internal data class NetworkUsage(val received: Long, val sent: Long, val dnsQueries: Long)
 
 /** Scoped to one VM. The sockets belong to the app UID, never the Shizuku
  * service. The guest cannot select a listening interface or create a forward. */
@@ -41,6 +44,13 @@ internal class GuestNetwork(
     private val datagrams = ConcurrentHashMap<Pair<Int, NetworkAddress>, Association>()
     private val dnsSlots = Semaphore(24)
     private val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+    // Count only application socket payloads crossing the public relay. No
+    // destinations or contents are recorded. A new session starts at zero.
+    private val received = AtomicLong()
+    private val sent = AtomicLong()
+    private val dnsQueries = AtomicLong()
+
+    fun usage() = NetworkUsage(received.get(), sent.get(), dnsQueries.get())
 
     fun receive(packet: Packet) {
         val body = packet.body
@@ -62,8 +72,8 @@ internal class GuestNetwork(
                 } else {
                     domain = null
                     val parsed = NetworkAddress.parse(body)
-                    if (mode != NetworkMode.INTERNET || parsed == null || !parsed.first.public ||
-                        parsed.second != body.size) {
+                    if (mode != NetworkMode.INTERNET || parsed == null || parsed.second != body.size ||
+                        !(parsed.first.public || parsed.first.isDns && Build.VERSION.SDK_INT >= 29)) {
                         reject(id)
                         return
                     }
@@ -135,8 +145,37 @@ internal class GuestNetwork(
             waiting.close()
         }
 
+        private suspend fun reserve() = withTimeoutOrNull(120000) {
+            credit.receiveCatching().getOrNull()
+        } != null
+
+        // The virtual nameserver has no real network address. Use the same
+        // Android resolver as UDP, including for truncated-answer retries.
+        private suspend fun dns() {
+            if (!write("NETOK", id)) return
+            val frames = TcpDnsFrames()
+            while (!done.get()) {
+                val packet = withTimeoutOrNull(30000) { waiting.receiveCatching().getOrNull() } ?: return
+                if (packet.isEmpty()) {
+                    if (frames.complete) write("NETFIN", id)
+                    return
+                }
+                frames.receive(packet, 4) { question ->
+                    if (!dnsSlots.tryAcquire()) throw IOException()
+                    val answer = try { queryDns(question) } finally { dnsSlots.release() }
+                    val response = TcpDnsFrames.reply(answer ?: throw IOException())
+                    for (offset in response.indices step 16384) {
+                        val fragment = response.copyOfRange(offset, minOf(offset + 16384, response.size))
+                        if (!reserve() || !write("NETRX", id, fragment)) throw IOException()
+                    }
+                }
+                if (!write("NETACK", id)) return
+            }
+        }
+
         suspend fun run(target: NetworkAddress?, domain: String?) {
             if (preview == null) {
+                if (target?.isDns == true) return dns()
                 val address = target ?: run {
                     val addresses = InetAddress.getAllByName(checkNotNull(domain)).filter(PublicHttps::permitted)
                     val ip = addresses.firstOrNull { it.address.size == 4 } ?: addresses.firstOrNull() ?: return
@@ -163,6 +202,7 @@ internal class GuestNetwork(
                                 break
                             }
                             out.write(data, 4, data.size - 4)
+                            if (preview == null) sent.addAndGet(data.size - 4L)
                             if (!write("NETACK", id)) break
                         }
                     } finally {
@@ -172,14 +212,13 @@ internal class GuestNetwork(
                 try {
                     val input = socket.getInputStream()
                     val block = ByteArray(if (modern) 16384 else 4092)
-                    while (!done.get() && withTimeoutOrNull(120000) {
-                            credit.receiveCatching().getOrNull()
-                        } != null) {
+                    while (!done.get() && reserve()) {
                         val count = input.read(block)
                         if (count <= 0) {
                             if (modern && write("NETFIN", id)) withTimeoutOrNull(30000) { writer.join() }
                             break
                         }
+                        if (preview == null) received.addAndGet(count.toLong())
                         if (!write("NETRX", id, block, count)) break
                     }
                 } finally {
@@ -244,12 +283,12 @@ internal class GuestNetwork(
         val (target, offset) = NetworkAddress.parse(bytes) ?: return
         if (bytes.size - offset !in 1..65507) return
         if (target.isDns) {
-            if (bytes.size - offset !in 12..4096 || Build.VERSION.SDK_INT < 29 || !dnsSlots.tryAcquire()) return
+            if (bytes.size - offset !in 12..TcpDnsFrames.MAX_QUERY || !dnsSlots.tryAcquire()) return
             scope.launch {
                 try {
-                    val answer = withTimeoutOrNull(8000) { resolve(bytes.copyOfRange(offset, bytes.size)) }
+                    val answer = queryDns(bytes.copyOfRange(offset, bytes.size))
                     if (answer != null && answer.size <= 65507 && !closed.get()) {
-                        send(ConsoleCodec.guest("UDPRX", bytes.copyOf(offset) + answer))
+                        write("UDPRX", id, bytes.copyOfRange(4, offset) + answer)
                     }
                 } finally {
                     dnsSlots.release()
@@ -296,7 +335,10 @@ internal class GuestNetwork(
             client.soTimeout = 60000
             val writer = launch(Dispatchers.IO) {
                 try {
-                    for (data in queue) client.send(DatagramPacket(data, data.size))
+                    for (data in queue) {
+                        client.send(DatagramPacket(data, data.size))
+                        sent.addAndGet(data.size.toLong())
+                    }
                 } finally {
                     client.close()
                 }
@@ -306,6 +348,7 @@ internal class GuestNetwork(
                 while (isActive && !stopped.get()) {
                     val packet = DatagramPacket(buf, buf.size)
                     client.receive(packet)
+                    received.addAndGet(packet.length.toLong())
                     if (!closed.get()) send(ConsoleCodec.guest("UDPRX", header + buf.copyOf(packet.length)))
                 }
             } finally {
@@ -319,6 +362,12 @@ internal class GuestNetwork(
             queue.close()
             socket?.close()
         }
+    }
+
+    private suspend fun queryDns(query: ByteArray): ByteArray? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        dnsQueries.incrementAndGet()
+        return withTimeoutOrNull(8000) { resolve(query) }
     }
 
     @RequiresApi(29)

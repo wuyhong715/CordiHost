@@ -59,7 +59,7 @@ class HostController(
             deviceMemoryMiB = ActivityManager.MemoryInfo().also {
                 context.getSystemService(ActivityManager::class.java).getMemoryInfo(it)
             }.totalMem.div(1024 * 1024).toInt(),
-            matchHost = prefs.getBoolean("matchHost", true),
+            cpuCount = configuredCpus(1),
             diskGiB = prefs.getInt("diskGiB", 16).takeIf { it in RuntimePolicy.diskChoices } ?: 16,
             preference = Preference.entries.firstOrNull { it.name == prefs.getString("mode", "") } ?: Preference.AUTO,
             memory = prefs.getInt("memory", 1536).takeIf { it in RuntimePolicy.memoryChoices } ?: 1536
@@ -83,7 +83,8 @@ class HostController(
     internal val exchange = DocumentExchange(context, scope) { run ->
         if (current.value.runId == run) activeFiles else null
     }
-    internal val agent = AgentBridge(context, { current.value }, { activeFiles }, { foreground }) { guest ->
+    internal fun networkUsage() = network?.usage()
+    internal val agent = AgentBridge(context, { current.value }, { activeFiles }, { foreground }, ::networkUsage) { guest ->
         withContext(Dispatchers.Main.immediate) {
             current.value.previews.firstOrNull { it.guest == guest }
                 ?: bindPreview(PreviewPort(if (guest >= 1024) guest else 8000 + guest, guest))
@@ -116,6 +117,11 @@ class HostController(
 
     private fun launchedByPackage(name: String) = context.packageManager.getLaunchIntentForPackage(name) != null
 
+    private fun configuredCpus(limit: Int): Int {
+        val previous = if (prefs.getBoolean("matchHost", true)) RuntimePolicy.MATCH_HOST else 1
+        return prefs.getInt("cpuCount", previous).takeIf { it in RuntimePolicy.MATCH_HOST..limit } ?: 1
+    }
+
     fun refresh() {
         probedAt = null
         access.refresh()
@@ -136,7 +142,10 @@ class HostController(
             probedAt = null
             probeJob?.cancel()
             if (current.value.backend == Backend.AVF && current.value.busy) connectionLost()
-            current.update { it.copy(probe = initialProbe() ?: Probe(Capability.UNCHECKED), diskCapacity = null) }
+            current.update {
+                it.copy(probe = initialProbe() ?: Probe(Capability.UNCHECKED), diskCapacity = null,
+                    fixedCpuLimit = 1, cpuCount = configuredCpus(1))
+            }
             releaseIfIdle()
         } else if (foreground && !current.value.busy && !current.value.deleting) {
             if (probedAt?.let { SystemClock.elapsedRealtime() - it < 60000 } != true) probe()
@@ -195,10 +204,14 @@ class HostController(
                 val eligible = if (result.capability == Capability.CUSTOM_CANDIDATE && limit != null) {
                     limit.copy(detail = result.detail)
                 } else result
+                val cpus = if (eligible.capability == Capability.CUSTOM_CANDIDATE) {
+                    withContext(Dispatchers.IO) { host.fixedCpuLimit().coerceAtLeast(1) }
+                } else 1
                 probedAt = SystemClock.elapsedRealtime()
                 current.update {
                     val selected = if (disk > 0 && !prefs.contains("diskGiB")) disk else maxOf(disk, it.diskGiB)
-                    it.copy(probe = eligible, diskCapacity = disk, diskGiB = selected)
+                    it.copy(probe = eligible, diskCapacity = disk, diskGiB = selected,
+                        fixedCpuLimit = cpus, cpuCount = configuredCpus(cpus))
                 }
             } catch (e: Exception) {
                 if (e is CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
@@ -233,10 +246,10 @@ class HostController(
         current.update { it.copy(diskGiB = gib) }
     }
 
-    fun cpu(matchHost: Boolean) {
-        if (current.value.busy) return
-        prefs.edit { putBoolean("matchHost", matchHost) }
-        current.update { it.copy(matchHost = matchHost) }
+    fun cpu(count: Int) {
+        if (current.value.busy || count !in RuntimePolicy.MATCH_HOST..current.value.fixedCpuLimit) return
+        prefs.edit { putInt("cpuCount", count) }
+        current.update { it.copy(cpuCount = count) }
     }
 
     fun enableBridge(enabled: Boolean) {

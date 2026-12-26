@@ -21,6 +21,30 @@ import kotlin.system.exitProcess
 class VirtualMachineHost @Keep constructor(private val context: Context) : IVirtualMachineHost.Stub() {
     private val owner = context.applicationInfo.uid
     private var active: GuestRun? = null
+    private val fixedLimit by lazy {
+        // The virt APEX can be updated independently of the Android SDK.
+        // Only parse help, with no config or disk. Check that the installed
+        // parser actually validates the value before reporting success.
+        val processors = Runtime.getRuntime().availableProcessors()
+        val valid = if (processors > 1) helpExit("--cpu-topology=cpu_count=2") else null
+        val invalid = if (valid == 0) helpExit("--cpu-topology=cpu_count=invalid") else null
+        RuntimePolicy.fixedCpuLimit(processors, valid, invalid)
+    }
+
+    private fun helpExit(option: String): Int? = runCatching {
+        val child = ProcessBuilder(VM, "run", option, "--help")
+            .redirectErrorStream(true).redirectOutput(File("/dev/null")).start()
+        try {
+            if (child.waitFor(2, TimeUnit.SECONDS)) child.exitValue() else null
+        } finally {
+            if (child.isAlive) child.destroyForcibly()
+        }
+    }.getOrNull()
+
+    override fun fixedCpuLimit(): Int {
+        enforceCaller()
+        return fixedLimit
+    }
 
     private fun enforceCaller() {
         if (owner < 10000 || Binder.getCallingUid() != owner) throw SecurityException("无权访问虚拟机")
@@ -69,14 +93,15 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
     }
 
     @Synchronized
-    override fun start(instance: String, memoryMiB: Int, diskGiB: Int, matchHost: Boolean,
+    override fun start(instance: String, memoryMiB: Int, diskGiB: Int, cpuCount: Int,
                        internet: Boolean, console: ParcelFileDescriptor) {
         try {
             enforceCaller()
             require(memoryMiB in RuntimePolicy.memoryChoices)
             require(diskGiB in RuntimePolicy.diskChoices)
             check(active == null) { "已有虚拟机正在运行" }
-            val run = GuestRun(GuestStore(context, instance), memoryMiB, diskGiB, matchHost, internet, console)
+            val topology = RuntimePolicy.topology(cpuCount, if (cpuCount > 1) fixedLimit else 1)
+            val run = GuestRun(GuestStore(context, instance), memoryMiB, diskGiB, topology, internet, console)
             active = run
             thread(name = "avf-owner") {
                 try {
@@ -124,7 +149,7 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
         val store: GuestStore,
         val memoryMiB: Int,
         val diskGiB: Int,
-        val matchHost: Boolean,
+        val topology: String,
         val internet: Boolean,
         val console: ParcelFileDescriptor
     ) {
@@ -156,8 +181,7 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
                     val config = store.prepare(memoryMiB, diskGiB, internet) { status("PREP", it) }
                     status("BOOT", "CordiHost")
                     val process = ProcessBuilder(
-                        VM, "run", "--name", "CordiHost", "--cpu-topology",
-                        if (matchHost) "match_host" else "one_cpu", config.path
+                        VM, "run", "--name", "CordiHost", "--cpu-topology", topology, config.path
                     ).redirectErrorStream(true).start()
                     child = process
                     if (cancelled.get()) {

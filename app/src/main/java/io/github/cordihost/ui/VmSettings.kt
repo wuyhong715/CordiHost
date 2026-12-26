@@ -21,14 +21,20 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.cordihost.host.*
+import io.github.cordihost.terminal.NetworkUsage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 @Composable
 internal fun VmResources(
-    state: HostState, memory: (Int) -> Unit, disk: (Int) -> Unit, cpu: (Boolean) -> Unit,
-    mode: (NetworkMode) -> Unit, wipe: () -> Unit
+    state: HostState, memory: (Int) -> Unit, disk: (Int) -> Unit, cpu: (Int) -> Unit,
+    mode: (NetworkMode) -> Unit, wipe: () -> Unit, usage: () -> NetworkUsage?
 ) {
     val editable = !state.busy && !state.deleting
     val context = LocalContext.current
@@ -45,9 +51,21 @@ internal fun VmResources(
             Text("手机物理内存约 " + maximum + " MiB。请为 Android 保留空间，以减少系统回收。",
                 color = Warm, fontSize = 13.sp)
         }
-        Text("CPU 拓扑", color = TextMain, fontWeight = FontWeight.Medium)
-        Choice(listOf(true, false), state.matchHost, { if (it) "匹配宿主" else "单核" }, cpu, enabled = editable,
-            modifier = Modifier.background(Ink, RoundedCornerShape(16.dp)))
+        val cpuName = { value: Int ->
+            when (value) {
+                RuntimePolicy.MATCH_HOST -> "匹配宿主"
+                1 -> "单核"
+                else -> "$value 核"
+            }
+        }
+        if (state.fixedCpuLimit > 1) {
+            ResourceMenu("CPU 拓扑", state.cpuCount, (RuntimePolicy.MATCH_HOST..state.fixedCpuLimit).toList(),
+                editable, cpuName, cpu)
+        } else {
+            Text("CPU 拓扑", color = TextMain, fontWeight = FontWeight.Medium)
+            Choice(listOf(RuntimePolicy.MATCH_HOST, 1), state.cpuCount, cpuName, cpu, enabled = editable,
+                modifier = Modifier.background(Ink, RoundedCornerShape(16.dp)))
+        }
         HorizontalDivider(color = Line)
         ResourceMenu("系统磁盘", state.diskGiB,
             RuntimePolicy.diskChoices.filter { it >= (state.diskCapacity ?: 0) },
@@ -62,6 +80,9 @@ internal fun VmResources(
             Text("手机可用空间 · " + Formatter.formatShortFileSize(context, free) +
                 if (low) "，建议至少留出 2 GiB" else "",
                 color = if (low) Warm else Muted, fontSize = 14.sp)
+            if (!low && state.diskGiB * RuntimePolicy.GIB > free) {
+                Hint("虚拟容量超过手机剩余空间。请留意实际占用量，空间用尽时来宾写入会失败。")
+            }
         }
         Hint("磁盘按写入量占用手机空间，只能扩容。系统可能清理 /data/local/tmp 中的磁盘，卸载前请导出数据并删除磁盘。")
         if (state.disk == true) {
@@ -93,7 +114,30 @@ internal fun VmResources(
                 state.publicNetwork -> "公网接口已启动"
                 else -> "HTTPS 代理已启动"
             }, if (state.online && !fallback) Mint else Warm)
+            if (state.online) TrafficSummary(state.runId, usage)
         }
+    }
+}
+
+@Composable
+private fun TrafficSummary(run: Long, usage: () -> NetworkUsage?) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val currentUsage by rememberUpdatedState(usage)
+    val snapshot by produceState<NetworkUsage?>(null, run, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                value = currentUsage()
+                delay(1000)
+            }
+        }
+    }
+    snapshot?.let { totals ->
+        val received = Formatter.formatShortFileSize(context, totals.received)
+        val sent = Formatter.formatShortFileSize(context, totals.sent)
+        Text("本次公网收发量", color = TextMain, fontWeight = FontWeight.Medium)
+        Text("接收 $received  ·  发送 $sent  ·  DNS ${totals.dnsQueries} 次", color = Mint, fontSize = 14.sp)
+        Hint("只统计转发的公网数据，不含本机预览、系统 DNS 流量和网络协议开销。")
     }
 }
 

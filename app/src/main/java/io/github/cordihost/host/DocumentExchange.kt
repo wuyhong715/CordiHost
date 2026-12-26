@@ -114,7 +114,9 @@ internal class DocumentExchange(
         val files = resolve(run) ?: return false
         if (task?.isCompleted == false) return false
         current.update { it.copy(working = title, bytes = 0, total = total, message = null, failed = false, show = show) }
-        task = scope.launch {
+        // Store the owner before a small local copy can complete. Its result
+        // and cancellation are applied only to this particular operation.
+        val operation = scope.launch(start = CoroutineStart.LAZY) {
             val job = currentCoroutineContext()[Job]!!
             try {
                 val next = withContext(Dispatchers.IO) {
@@ -151,6 +153,8 @@ internal class DocumentExchange(
                 if (failure is CancellationException) throw failure
             }
         }
+        task = operation
+        operation.start()
         return true
     }
 }

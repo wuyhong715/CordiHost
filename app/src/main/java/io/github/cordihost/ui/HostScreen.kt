@@ -395,7 +395,7 @@ private fun Details(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            VmResources(state, host::memory, host::diskSize, host::cpu, host::networkMode, wipe)
+            VmResources(state, host::memory, host::diskSize, host::cpu, host::networkMode, wipe, host::networkUsage)
             PreviewSection(state, host::addPreview, host::removePreview)
             Prerequisites(state, host, allowRoot)
             NotificationPreferences()

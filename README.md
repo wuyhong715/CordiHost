@@ -32,11 +32,19 @@ CordiHost 是独立开发的 Android 图形 Linux 宿主。手机端负责权限
 
 ## 资源和网络
 
+<p align="center">
+  <a href="docs/resources.webp"><img src="docs/resources.webp" width="23%" alt="内存、处理器、稀疏盘和网络设置"></a>
+  <a href="docs/folders.webp"><img src="docs/folders.webp" width="23%" alt="会话开关和系统授权的手机目录"></a>
+  <a href="docs/preview.webp"><img src="docs/preview.webp" width="23%" alt="将来宾的 8765 端口映射到手机本机的 18765"></a>
+  <a href="docs/browser.webp"><img src="docs/browser.webp" width="23%" alt="独立测试应用的 WebView 显示 Debian 提供的网页"></a>
+</p>
+
 停止会话后，从工作区右上角进入「环境设置」。以下配置只影响 Debian，原生终端直接使用 Android 的网络和资源。
 
-- 内存提供 1 至 32 GiB 档位，默认 1.5 GiB，界面按手机物理内存筛选。CPU 默认匹配宿主，也可选单核。AVF 和厂商策略决定实际可用资源，请为 Android 和其他应用保留足够内存。
+- 内存提供 1 至 32 GiB 档位，默认 1.5 GiB，界面按手机物理内存筛选。CPU 默认匹配宿主，也可选单核。如果已授权的系统 `vm` 工具能解析并校验 `cpu_count=N`，设置中还可按宿主处理器数量指定核数。在来宾中用 `nproc` 和 `free -h` 检查实际资源。AVF 和厂商策略决定实际可用资源，请为 Android 和其他应用保留足够内存。
 - 首次启动从 APK 解压 4 GiB 的稀疏镜像，再按设置扩容，至少需预留 2 GiB 实际空间。可选容量从 4 GiB 到 1 TiB。新版来宾在启动时扩展 ext4，已有磁盘只能增大。文件系统元数据也占空间，虚拟容量不代表手机剩余空间。用 `df -Th /` 检查来宾，用 `cordi status` 查看手机余量。
 - **公网**是新安装的默认值。来宾的 `cordi0` 是虚拟机内部的 TUN，TCP、UDP 经控制台转给手机应用进程，默认 DNS 请求交给 Android 系统解析器。普通客户端可直接联网。手机端不解密 TLS。默认不转发到手机内网、环回和链路本地地址，不提供完整 ICMP 或公网入站。网络延迟和吞吐受手机网络、控制台和用户态转发限制。
+- 默认虚拟 DNS 地址为 `198.18.0.2`，来宾可通过 UDP 或 TCP 查询。Android 仍按当前系统策略解析域名。在环境设置或 `cordi status` 的 `publicTraffic` 中可以查看当前会话的公网收发量和系统 DNS 查询次数。收发量按转发的 TCP、UDP 数据统计，不包括手机预览、系统解析器流量和 IP 协议开销，实际计费以运营商为准。
 - **仅 HTTPS** 提供 `127.0.0.1:3128` 上的 CONNECT 代理，仅允许公网域名的 TCP 443。APT 已预配置，其他程序需支持 `HTTPS_PROXY`。**离线**关闭来宾外网。升级时沿用之前的网络选择，三种模式均可手动映射来宾本地服务。
 
 在 Debian 里检查 DNS、无代理 HTTPS 以及本地 Web 服务。只在独立目录里提供准备公开预览的内容。
@@ -152,4 +160,4 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | cordi mcp
 
 ## 参考资料
 
-[Android AVF](https://source.android.com/docs/core/virtualization) · [AOSP vm](https://android.googlesource.com/platform/packages/modules/Virtualization/+/refs/heads/android16-qpr2-release/android/vm/src/run.rs) · [Shizuku API](https://github.com/RikkaApps/Shizuku-API) · [第三方组件说明](THIRD_PARTY.md)
+[Android AVF](https://source.android.com/docs/core/virtualization) · [Android 15 vm](https://android.googlesource.com/platform/packages/modules/Virtualization/+/refs/heads/android15-release/vm/src/main.rs) · [Android 16 QPR2 vm](https://android.googlesource.com/platform/packages/modules/Virtualization/+/refs/heads/android16-qpr2-release/android/vm/src/main.rs) · [Shizuku API](https://github.com/RikkaApps/Shizuku-API) · [第三方组件说明](THIRD_PARTY.md)

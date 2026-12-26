@@ -5,6 +5,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PolicyTest {
+    @Test fun onlyUseFixedCpuCountsOnParsersThatAcceptAndValidateThem() {
+        for ((valid, invalid) in listOf(0 to 0, 2 to 2, null to 2, 0 to null, 0 to 1)) {
+            assertEquals(1, RuntimePolicy.fixedCpuLimit(8, valid, invalid))
+        }
+        assertEquals(8, RuntimePolicy.fixedCpuLimit(8, 0, 2))
+        assertEquals("match_host", RuntimePolicy.topology(RuntimePolicy.MATCH_HOST, 1))
+        assertEquals("one_cpu", RuntimePolicy.topology(1, 1))
+        assertEquals("cpu_count=6", RuntimePolicy.topology(6, 8))
+        for (count in listOf(-1, 2, 9, Int.MAX_VALUE)) {
+            assertThrows(IllegalArgumentException::class.java) { RuntimePolicy.topology(count, 1) }
+        }
+    }
+
     @Test fun existingInstallsKeepTheirNetworkChoiceAndNewInstallsGetInternet() {
         assertEquals(NetworkMode.INTERNET, RuntimePolicy.networkMode(null, false, false))
         assertEquals(NetworkMode.OFFLINE, RuntimePolicy.networkMode(null, true, false))

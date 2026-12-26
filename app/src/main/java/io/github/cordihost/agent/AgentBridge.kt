@@ -11,6 +11,8 @@ import androidx.core.net.toUri
 import io.github.cordihost.MainActivity
 import io.github.cordihost.host.HostState
 import io.github.cordihost.host.PreviewPort
+import io.github.cordihost.host.RuntimePolicy
+import io.github.cordihost.terminal.NetworkUsage
 import io.github.cordihost.terminal.WorkspaceFiles
 import java.io.File
 import java.net.URI
@@ -52,6 +54,7 @@ internal class AgentBridge(
     private val state: () -> HostState,
     private val files: () -> WorkspaceFiles?,
     private val foreground: () -> Boolean,
+    private val networkUsage: () -> NetworkUsage?,
     private val preview: suspend (Int) -> PreviewPort
 ) {
     val folders = AndroidFolders(context)
@@ -81,9 +84,18 @@ internal class AgentBridge(
                 .apply {
                     if (live.activeGuest) {
                         put("requestedNetwork", live.networkMode.name)
-                        put("matchHostCpu", live.matchHost)
+                        put("matchHostCpu", live.cpuCount == RuntimePolicy.MATCH_HOST)
+                        if (live.cpuCount > 0) put("requestedCpuCount", live.cpuCount)
                         put("guestMemoryMiB", live.memory)
                         put("diskGiB", live.diskCapacity)
+                        if (live.publicNetwork) put("systemDns", "198.18.0.2")
+                        networkUsage()?.let { usage ->
+                            put("publicTraffic", JSONObject().put("receivedBytes", usage.received)
+                                .put("sentBytes", usage.sent).put("systemDnsQueries", usage.dnsQueries))
+                        }
+                        if (live.bridgeEnabled) put("previews", JSONArray().apply {
+                            for (rule in live.previews) put(JSONObject().put("guestPort", rule.guest).put("url", rule.url))
+                        })
                     }
                 }
         } else {

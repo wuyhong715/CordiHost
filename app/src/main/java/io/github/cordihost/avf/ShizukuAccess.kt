@@ -37,7 +37,7 @@ class ShizukuAccess(
     private var pending: CompletableDeferred<IVirtualMachineHost>? = null
     private var connection: ServiceConnection? = null
     private val args = Shizuku.UserServiceArgs(ComponentName(context, VirtualMachineHost::class.java))
-        .processNameSuffix("avf").version(2).daemon(false).debuggable(false)
+        .processNameSuffix("avf").version(3).daemon(false).debuggable(false)
     private val received = Shizuku.OnBinderReceivedListener { refresh() }
     private val dead = Shizuku.OnBinderDeadListener {
         requestedAt = null
