@@ -55,6 +55,7 @@ internal fun roundTrip(files: WorkspaceFiles) = runBlocking(Dispatchers.IO) {
         override fun write(buffer: ByteArray, off: Int, len: Int) = targetHash.update(buffer, off, len)
     }
     val large = "$folder/large.bin"
+    android.util.Log.i("CordiCheck", "Streaming $size bytes into " + files.javaClass.simpleName)
     files.put(large, source) { received = it }
     assertEquals(size, received)
     val saved = files.find(large)
@@ -63,4 +64,5 @@ internal fun roundTrip(files: WorkspaceFiles) = runBlocking(Dispatchers.IO) {
     files.get(saved, target, folder) { sent = it }
     assertEquals(size, sent)
     assertArrayEquals(sourceHash.digest(), targetHash.digest())
+    android.util.Log.i("CordiCheck", "Verified $sent bytes round trip through " + files.javaClass.simpleName)
 }

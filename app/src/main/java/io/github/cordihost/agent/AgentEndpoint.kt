@@ -5,6 +5,7 @@ import android.net.LocalSocket
 import android.os.Process
 import android.system.Os
 import android.system.OsConstants
+import android.system.StructPollfd
 import io.github.cordihost.terminal.ConsoleCodec
 import io.github.cordihost.terminal.Packet
 import java.io.Closeable
@@ -51,7 +52,24 @@ internal class AgentEndpoint(
                             if (length !in 1..ConsoleCodec.BULK) return@clientTask
                             val request = ByteArray(length)
                             input.readFully(request)
-                            val reply = protocol.handle(request)
+                            // The native client makes exactly one request per
+                            // connection. A closed client (for example Ctrl+C)
+                            // must also dismiss pending prompts and stop copies.
+                            val owner = currentCoroutineContext().job
+                            val watch = launch {
+                                val peer = arrayOf(StructPollfd().apply {
+                                    fd = client.fileDescriptor
+                                    events = OsConstants.POLLIN.toShort()
+                                })
+                                while (isActive) {
+                                    delay(250)
+                                    if (runCatching { Os.poll(peer, 0) }.getOrDefault(0) > 0) {
+                                        owner.cancel()
+                                        break
+                                    }
+                                }
+                            }
+                            val reply = try { protocol.handle(request) } finally { watch.cancel() }
                             val output = DataOutputStream(client.outputStream)
                             output.writeInt(reply.size)
                             output.write(reply)

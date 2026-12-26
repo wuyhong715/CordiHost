@@ -1,12 +1,14 @@
 package io.github.cordihost.agent
 
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
+import io.github.cordihost.MainActivity
 import io.github.cordihost.host.HostState
 import io.github.cordihost.host.PreviewPort
 import io.github.cordihost.terminal.WorkspaceFiles
@@ -261,6 +263,9 @@ internal class AgentBridge(
     private suspend fun launchChooser(intent: Intent) = withContext(Dispatchers.Main.immediate) {
         check(foreground() && state().bridgeEnabled) { "请将 CordiHost 保持在前台" }
         val chooser = Intent.createChooser(intent, "选择应用").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (intent.action == Intent.ACTION_SEND) {
+            chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, MainActivity::class.java)))
+        }
         context.startActivity(chooser)
     }
 }

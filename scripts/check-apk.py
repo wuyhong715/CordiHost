@@ -26,6 +26,9 @@ def check_elf(binary, path, machine):
 
 with zipfile.ZipFile(sys.argv[1]) as apk:
     names = set(apk.namelist())
+    assert not any('preview_test_network' in name for name in names)
+    assert all(b'Lio/github/cordihost/test/LoopbackBrowser;' not in apk.read(name)
+               for name in names if name.endswith('.dex'))
     for name in ['index.html', 'xterm.js', 'xterm.css', 'addon-fit.js', 'console.js',
                  'ca.pem', 'android-tools.json', 'licenses/git-copyright.txt']:
         assert 'assets/terminal/' + name in names, name

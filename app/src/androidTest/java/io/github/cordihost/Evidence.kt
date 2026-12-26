@@ -25,6 +25,7 @@ internal fun captureRenderedScreen(name: String, contentReady: (Bitmap) -> Boole
                 "exchange.png" -> 200 until 620
                 "consent.png" -> 305 until 520
                 "preview.png" -> 490 until 755
+                "browser.png" -> 40 until 400
                 "home.png" -> 130 until 450
                 else -> 120 until 320
             }

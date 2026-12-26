@@ -1,13 +1,19 @@
 package io.github.cordihost
 
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import android.net.Uri
 import android.os.Process
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.cordihost.host.Access
 import io.github.cordihost.host.Backend
 import io.github.cordihost.host.HostApplication
+import io.github.cordihost.host.IncomingShare
 import io.github.cordihost.host.Phase
 import java.io.File
 import java.nio.file.Files
@@ -73,6 +79,7 @@ class HostIntegrationTest {
         compose.onNodeWithText("测试项目 01.bin").assertIsDisplayed()
         captureRenderedScreen("exchange.png")
         compose.onNodeWithText("关闭").performClick()
+        verifyIncomingText()
         compose.onNodeWithContentDescription("返回工作区").performClick()
         compose.onNodeWithText("进入终端").performClick()
         compose.onNodeWithContentDescription("停止会话").performClick()
@@ -99,9 +106,70 @@ class HostIntegrationTest {
         captureRenderedScreen("agent.png")
         checkCommand("cordi dirs", "directories")
         checkCommand("""echo '{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"android_dirs"}}' | cordi mcp""", "directories")
+        verifyHandoff()
         compose.onNodeWithContentDescription("允许本次会话访问 Android 工具").performClick()
         checkCommand("cordi dirs", "访问权限")
         compose.onNodeWithContentDescription("返回").performClick()
+    }
+
+    private fun verifyHandoff() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val source = File.createTempFile("report-", ".txt", File(context.filesDir, "home/Share"))
+        source.writeText("temporary read-only copy")
+        val chooser = AtomicReference<Intent?>()
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action != Intent.ACTION_CHOOSER) return null
+                chooser.set(intent)
+                return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+            }
+        }
+        instrumentation.addMonitor(monitor)
+        try {
+            compose.runOnUiThread { host.keys("cordi send interrupted\r") }
+            compose.waitUntil(12000) { host.agent.activity.value?.prompt != null }
+            compose.runOnUiThread { host.keys("\u0003") }
+            compose.waitUntil(10000) { host.agent.activity.value == null }
+            assertNull(chooser.get())
+            compose.runOnUiThread { host.keys("cordi share " + source.name + "\r") }
+            compose.waitUntil(12000) { host.agent.activity.value?.prompt != null }
+            compose.onNodeWithText("分享文件给其他应用？").assertIsDisplayed()
+            assertNull(chooser.get())
+            compose.onNodeWithText("允许本次").performClick()
+            compose.waitUntil(12000) { chooser.get() != null && host.agent.activity.value == null }
+            val intent = checkNotNull(IntentCompat.getParcelableExtra(chooser.get()!!, Intent.EXTRA_INTENT, Intent::class.java))
+            assertEquals(Intent.ACTION_SEND, intent.action)
+            assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            assertEquals(0, intent.flags and (Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION))
+            val uri = checkNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+            assertEquals("content", uri.scheme)
+            assertEquals(context.packageName + ".handoff", uri.authority)
+            assertEquals(uri, intent.clipData!!.getItemAt(0).uri)
+            val copy = context.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+            assertEquals(source.readText(), copy)
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            source.delete()
+        }
+    }
+
+    private fun verifyIncomingText() {
+        val text = "Android 传入文本"
+        val incoming = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_SEND)
+            .setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        for (uri in listOf("file:///data/any", "content://other.app/private", "content://io.github.cordihost.handoff/shared")) {
+            assertNull(IncomingShare.parse(context, Intent(incoming).putExtra(Intent.EXTRA_STREAM, Uri.parse(uri))))
+        }
+        val folder = File(context.filesDir, "home/Share")
+        fun imported() = folder.listFiles().orEmpty().filter { it.name.startsWith("shared-") }
+        val before = imported()
+        compose.runOnUiThread { compose.activity.startActivity(incoming) }
+        compose.waitUntil(10000) { compose.onAllNodesWithText("导入").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(before, imported())
+        compose.onNodeWithText("导入").performClick()
+        compose.waitUntil(12000) { imported().size > before.size && host.exchange.state.value.working == null }
+        assertEquals(text, (imported() - before.toSet()).single().readText())
+        compose.onNodeWithText("关闭").performClick()
     }
 
     private fun awaitVisible(expected: String) {

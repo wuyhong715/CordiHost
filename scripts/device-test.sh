@@ -3,29 +3,46 @@ set -euo pipefail
 mkdir -p evidence
 capture() {
     adb logcat -b crash -d > evidence/crashes.txt || true
+    adb shell dumpsys activity exit-info io.github.cordihost > evidence/exits.txt || true
+    adb logcat -d -s CordiCheck:I ActivityManager:W lmkd:I > evidence/progress.txt || true
     adb exec-out screencap -p > evidence/last-screen.png || true
-    for file in home terminal linux linux-decoded android-desktop exchange agent consent preview; do
+    for file in home terminal linux linux-decoded android-desktop exchange agent consent preview folder browser; do
         if adb shell run-as io.github.cordihost test -s "files/$file.png"; then
             adb exec-out run-as io.github.cordihost cat "files/$file.png" > "evidence/$file.png"
         fi
     done
-    adb reverse --remove tcp:14765 || true
     if [[ -n "${guest_pid:-}" ]]; then kill "$guest_pid" 2>/dev/null || true; fi
 }
 trap capture EXIT
 adb install -r dist/apks/CordiHost.apk
 adb install -r dist/apks/instrumentation.apk
+# Give the system picker a fresh fixture in this temporary emulator. Only
+# the system confirmation dialog can grant CordiHost access to this tree.
+fixture="Cordi-$(cut -c1-8 /proc/sys/kernel/random/uuid)"
+adb shell mkdir "/sdcard/$fixture"
+adb shell mkdir -p "/sdcard/$fixture/Project/src"
+printf '来自手机的测试项目\n' > "$RUNNER_TEMP/readme.txt"
+adb push "$RUNNER_TEMP/readme.txt" "/sdcard/$fixture/Project/说明.txt"
+adb push guest/cli/cordi.c "/sdcard/$fixture/Project/src/cordi.c"
+# 10.0.2.2 in the Android emulator reaches only the runner's loopback.
+# Avoid multiplexing large binary transfers with adb's test control stream.
+port=$(printf '%04X' 14765)
+listening() { grep -q "0100007F:$port 00000000:0000 0A " /proc/net/tcp; }
+if listening; then echo 'Test loopback port in use'; exit 1; fi
 scripts/qemu-console.sh > evidence/qemu.log 2>&1 &
 guest_pid=$!
 for _ in $(seq 1 180); do
-    test ! -S "$RUNNER_TEMP/cordi-guest/console.sock" || break
+    listening && break
     kill -0 "$guest_pid" || { cat evidence/qemu.log; exit 1; }
     sleep 1
 done
-test -S "$RUNNER_TEMP/cordi-guest/console.sock"
-adb reverse tcp:14765 "localfilesystem:$RUNNER_TEMP/cordi-guest/console.sock"
-adb shell am instrument -w -r io.github.cordihost.test/io.github.cordihost.HostTestRunner | tee evidence/device.txt
+listening
+adb shell am instrument -w -r -e projectFixture "$fixture" io.github.cordihost.test/io.github.cordihost.HostTestRunner | tee evidence/device.txt
 grep -Eq 'OK \([1-9][0-9]* tests?\)' evidence/device.txt
+adb exec-out cat "/sdcard/$fixture/result/说明.txt" | cmp - "$RUNNER_TEMP/readme.txt"
+adb exec-out cat "/sdcard/$fixture/result/src/cordi.c" | cmp - guest/cli/cordi.c
+adb exec-out cat "/sdcard/$fixture/result/new.txt" | grep -qx 'from-debian'
+adb shell test ! -e "/sdcard/$fixture/blocked.txt"
 # Verify that stopping the Android session actually powered the kernel off
 # and flushed the file to ext4, independently of terminal output.
 timeout 60 tail --pid="$guest_pid" -f /dev/null

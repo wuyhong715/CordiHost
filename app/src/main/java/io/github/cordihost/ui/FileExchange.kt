@@ -119,7 +119,9 @@ internal fun FileAction(exchange: DocumentExchange, run: Long, modern: Boolean) 
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Ink)
                             .clickable(enabled = idle, onClickLabel = if (file.directory) "打开目录" else "保存到手机") {
                                 if (file.directory) {
-                                    exchange.refresh(run, SharedFile.join(data.folder, file.name))
+                                    val folder = runCatching { SharedFile.join(data.folder, file.name) }.getOrNull()
+                                    if (folder != null) exchange.refresh(run, folder)
+                                    else Toast.makeText(context, "路径过长或目录层级过深", Toast.LENGTH_SHORT).show()
                                     return@clickable
                                 }
                                 exportName = file.name

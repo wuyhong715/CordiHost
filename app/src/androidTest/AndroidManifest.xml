@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- This activity lives in the instrumentation APK only. The test routes
+         the browser intent to it explicitly, without changing user defaults. -->
+    <application android:networkSecurityConfig="@xml/preview_test_network">
+        <activity
+            android:name="io.github.cordihost.test.LoopbackBrowser"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:excludeFromRecents="true" />
+    </application>
+</manifest>

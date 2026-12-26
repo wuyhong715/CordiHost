@@ -1,6 +1,8 @@
 package io.github.cordihost
 
+import android.app.Instrumentation
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -164,8 +166,12 @@ class GuestConsoleTest {
     }
 
     private fun verifyPreview(host: HostController) {
+        val page = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>CordiHost preview</title><style>body{background:#101416;color:#eaf6f4;padding:12vw 6vw;font:17px sans-serif}h1{font-size:28px}p{color:#8bebca}pre{line-height:1.6}</style><p>127.0.0.1:18765</p><h1>Hello from Debian</h1>"""
+        assertOutput(host, "mkdir -p ~/preview && cp ~/cordihost-test ~/preview/ && echo '$page' > ~/preview/index.html && " +
+            "echo '<pre>' >> ~/preview/index.html && uname -sm >> ~/preview/index.html && " +
+            "python3 --version >> ~/preview/index.html && echo '</pre>' >> ~/preview/index.html && echo PAGE-''OK", "PAGE-OK")
         compose.runOnUiThread {
-            host.keys("python3 -m http.server 8765 --bind 127.0.0.1 >/tmp/preview.log 2>&1 &\r")
+            host.keys("python3 -m http.server 8765 --bind 127.0.0.1 --directory ~/preview >/tmp/preview.log 2>&1 &\r")
         }
         assertOutput(host, "curl --retry 12 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8765/cordihost-test | grep -q persisted && echo HTTP-''READY", "HTTP-READY")
         compose.runOnUiThread { host.addPreview(18765, 8765) }
@@ -182,10 +188,51 @@ class GuestConsoleTest {
             }
             assertTrue(response, response.contains("200 OK") && response.trimEnd().endsWith("persisted"))
         }
+        verifyBrowser()
         compose.onNodeWithContentDescription("关闭映射 18765").performClick()
         compose.onNodeWithContentDescription("返回").performClick()
         assertTrue(host.state.value.previews.isEmpty())
         assertTrue(runCatching { Socket("127.0.0.1", 18765).close() }.isFailure)
+    }
+
+    private fun verifyBrowser() {
+        val browser = test.context.packageName
+        val observed = AtomicReference<String?>()
+        // Keep the production ACTION_VIEW intent intact apart from directing
+        // it to the second test APK instead of relying on installed browsers.
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action == Intent.ACTION_VIEW) {
+                    observed.set(intent.dataString)
+                    intent.setClassName(browser, "io.github.cordihost.test.LoopbackBrowser")
+                }
+                return null
+            }
+        }
+        test.addMonitor(monitor)
+        try {
+            compose.onNodeWithContentDescription("在浏览器打开端口 18765").performClick()
+            assertEquals("http://127.0.0.1:18765/", observed.get())
+            val until = SystemClock.elapsedRealtime() + 35000
+            do {
+                SystemClock.sleep(220)
+                val root = test.uiAutomation.rootInActiveWindow ?: continue
+                if (root.packageName?.toString() == browser &&
+                    root.findAccessibilityNodeInfosByText("CordiHost preview").isNotEmpty()) {
+                    captureRenderedScreen("browser.png")
+                    test.uiAutomation.executeShellCommand("input keyevent KEYCODE_BACK").use {
+                        ParcelFileDescriptor.AutoCloseInputStream(it).use { input -> input.readBytes() }
+                    }
+                    compose.waitUntil(15000) {
+                        compose.onAllNodesWithContentDescription("关闭映射 18765").fetchSemanticsNodes().isNotEmpty()
+                    }
+                    return
+                }
+            } while (SystemClock.elapsedRealtime() < until)
+            fail("The independent WebView did not render the page title returned by Debian")
+        } finally {
+            test.removeMonitor(monitor)
+        }
     }
 
     private fun verifyAndroidAgent(host: HostController) {
@@ -202,7 +249,39 @@ class GuestConsoleTest {
         captureRenderedScreen("consent.png")
         compose.onNodeWithText("拒绝").performClick()
         assertOutput(host, "test -f /tmp/denied && echo CONSENT-''OK", "CONSENT-OK")
+        TestFolderPicker.name?.let { verifyProjectFolder(host, it) }
         compose.runOnUiThread { host.enableBridge(false) }
+    }
+
+    private fun verifyProjectFolder(host: HostController, label: String) {
+        val folders = host.agent.folders
+        fun select(write: Boolean): String {
+            if (write) compose.onNodeWithContentDescription("允许在所选目录中新建文件").performClick()
+            compose.onNodeWithText("选择手机目录").performScrollTo().performClick()
+            TestFolderPicker.allowFixture(label)
+            compose.waitUntil(15000) {
+                folders.state.value.grants.any { it.label == label && it.writable == write }
+            }
+            return folders.state.value.grants.single { it.label == label }.alias
+        }
+        compose.onNodeWithContentDescription("Agent 与目录").performClick()
+        val alias = select(false)
+        assertOutput(host, "cordi write $alias/blocked.txt denied 2>&1 | grep -q 只读 && echo READONLY-''OK", "READONLY-OK")
+        assertOutput(host, "cordi pull $alias/Project project && test -s Share/project/src/cordi.c && echo PULL-''OK", "PULL-OK")
+        assertEquals(alias, select(true))
+        compose.onNodeWithText("读取和新建").assertIsDisplayed()
+        captureRenderedScreen("folder.png")
+        assertOutput(host, "echo from-debian > Share/project/new.txt && cordi push project $alias/result && echo PUSH-''OK", "PUSH-OK")
+        assertOutput(host, "cordi write $alias/result/new.txt conflict >/dev/null 2>&1 || echo CONFLICT-''OK", "CONFLICT-OK")
+        val read = """{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"android_read","arguments":{"remote":"$alias/result/说明.txt"}}}"""
+        assertOutput(host, "echo '$read' | cordi mcp | grep -q 来自手机 && echo MCPREAD-''OK", "MCPREAD-OK")
+        val grant = folders.state.value.grants.single { it.label == label }
+        compose.onNodeWithText("移除").performClick()
+        compose.onNode(hasText("移除") and hasAnyAncestor(isDialog())).performClick()
+        compose.waitUntil(15000) { grant !in folders.state.value.grants }
+        assertFalse(context.contentResolver.persistedUriPermissions.any { it.uri == grant.uri })
+        assertOutput(host, "cordi ls $alias >/dev/null 2>&1 || echo REVOKE-''OK", "REVOKE-OK")
+        compose.onNodeWithContentDescription("返回").performClick()
     }
 
     // The 1024 x 640 XTerm fixture has a banner at y=120 and a prompt at y=170.
@@ -267,7 +346,7 @@ class GuestConsoleTest {
         fail("No $expected in ${text.takeLast(800)}")
     }
 
-    /** The reverse port exists only in the disposable CI emulator. */
+    /** Only the test APK uses the emulator's alias for the runner loopback. */
     private class QemuAccess(val update: (Access) -> Unit) : VmAccess, IVirtualMachineHost.Stub() {
         @Volatile var reject = false
         @Volatile var bound = false
@@ -291,7 +370,7 @@ class GuestConsoleTest {
         override fun start(instance: String, memoryMiB: Int, diskGiB: Int, matchHost: Boolean,
                            internet: Boolean, console: ParcelFileDescriptor) {
             check(!reject) { "模拟设备拒绝创建虚拟机" }
-            val link = Socket("127.0.0.1", 14765)
+            val link = Socket("10.0.2.2", 14765).apply { tcpNoDelay = true }
             socket = link
             val fromApp = ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(console.fileDescriptor))
             val toApp = ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(console.fileDescriptor))
