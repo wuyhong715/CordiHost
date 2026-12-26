@@ -22,9 +22,15 @@ MAX_LINE = 16384
 WRITE_LOCK = threading.Lock()
 
 # Python -I intentionally ignores user-controlled module paths.
-spec = importlib.util.spec_from_file_location('cordi_network', '/usr/local/lib/cordi_network.py')
-network = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(network)
+def bundled(name):
+    spec = importlib.util.spec_from_file_location(name, '/usr/local/lib/' + name + '.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+network = bundled('cordi_network')
+exchange = bundled('cordi_exchange')
 
 
 def write_all(fd, data):
@@ -61,6 +67,7 @@ class Desktop:
         self.processes = []
         self.display = None
         self.last = None
+        self.waiting = 0
 
     def spawn(self, *args):
         self.processes.append(subprocess.Popen(
@@ -89,6 +96,7 @@ class Desktop:
         self.spawn('xterm', '-geometry', '76x23+78+58', '-fa', 'DejaVu Sans Mono', '-fs', '13',
                    '-fg', '#e7faf4', '-bg', '#10202a', '-title', 'CordiHost  /  Debian')
         self.last = None
+        self.waiting = time.monotonic()
 
     def close(self):
         if self.display:
@@ -107,8 +115,14 @@ class Desktop:
         raw = self.root.get_image(0, 0, WIDTH, HEIGHT, X.ZPixmap, 0xffffffff).data
         if not force and raw == self.last:
             return b''
-        self.last = raw
         picture = Image.frombytes('RGB', (WIDTH, HEIGHT), raw, 'raw', 'BGRX')
+        # Xvfb comes up before IceWM and its clients. Keep the Android loading
+        # indicator until the desktop has actually painted something.
+        if self.last is None and all(high - low < 64 for low, high in picture.getextrema()):
+            if time.monotonic() - self.waiting > 45:
+                raise RuntimeError('X11 desktop has not drawn a window')
+            return b''
+        self.last = raw
         buf = io.BytesIO()
         picture.save(buf, 'JPEG', quality=82, subsampling=0)
         return buf.getvalue()
@@ -149,8 +163,13 @@ def session(serial):
     if child == 0:
         os.execv('/bin/bash', ['/bin/bash', '-i'])
     desktop = Desktop()
-    proxy = network.Network(lambda kind, body: reply(serial, kind, body))
+    def emit(kind, body):
+        reply(serial, kind, body)
+
+    proxy = network.Network(emit)
+    share = exchange.Share('/home/cordi/Share')
     buf = bytearray()
+    reply(serial, b'CAPS', b'share-v1')
     reply(serial, b'HELLO', b'debian-13 arm64 v1')
     try:
         while True:
@@ -192,6 +211,8 @@ def session(serial):
                         reply(serial, b'NETREADY')
                     elif kind in (b'NETACK', b'NETOK', b'NETRX', b'NETDONE'):
                         proxy.handle(kind, payload)
+                    elif kind in (b'FLIST', b'FGET', b'FNEXT', b'FPUT', b'FWRITE', b'FSAVE', b'FCANCEL'):
+                        share.receive(kind, payload, emit)
                     elif kind == b'STOP':
                         return
                 except Exception as error:
@@ -200,6 +221,7 @@ def session(serial):
                 buf.clear()
     finally:
         proxy.close()
+        share.close()
         desktop.close()
         os.close(master)
         try:

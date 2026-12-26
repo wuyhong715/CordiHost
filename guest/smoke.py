@@ -55,7 +55,8 @@ def receive(tag, timeout=120):
 
 
 try:
-    assert receive(b'HELLO', 240) == b'debian-13 arm64 v1'
+    assert receive(b'CAPS', 240) == b'share-v1'
+    assert receive(b'HELLO') == b'debian-13 arm64 v1'
     send(b'SIZE', b'95 32')
     send(b'IN', b"printf 'guest=%s,%s,%s!\\n' \"$(id -un)\" \"$(uname -m)\" \"$(stty size)\"\r")
     output = bytearray()

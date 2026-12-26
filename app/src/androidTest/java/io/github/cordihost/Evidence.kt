@@ -21,7 +21,8 @@ internal fun captureRenderedScreen(name: String) {
             sample.getPixels(pixels, 0, 360, 0, 0, 360, 800)
             if (sample !== screen) sample.recycle()
             val region = when (name) {
-                "android-desktop.png" -> 321 until 465
+                "android-desktop.png" -> if (screen.width > screen.height) 150 until 600 else 321 until 465
+                "exchange.png" -> 200 until 620
                 "home.png" -> 130 until 450
                 else -> 120 until 320
             }

@@ -61,6 +61,7 @@ internal fun TerminalPanel(
                     if (active) Mint else Muted
                 )
             }
+            if (active && host.activeFiles != null) FileAction(host.exchange, state.runId)
             if (state.activeGuest) IconAction(Glyph.Desktop, "图形桌面", { keyboard?.hide(); showDesktop() })
             if (active) IconAction(Glyph.Keyboard, "显示键盘", { console?.keyboard() })
             if (state.busy && (state.phase != Phase.STOPPING || state.ableToForceStop)) {

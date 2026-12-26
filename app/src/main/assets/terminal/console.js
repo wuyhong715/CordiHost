@@ -2,11 +2,12 @@
 const root = document.getElementById('terminal');
 const term = new Terminal({
     fontFamily: 'monospace',
-    fontSize: 13, lineHeight: 1.2, cursorBlink: true, scrollback: 4000,
+    fontSize: 13, lineHeight: 1.2, cursorBlink: true, scrollback: 4000, minimumContrastRatio: 4.5,
     theme: {
         foreground: '#e1e8e7', background: '#0c1114', cursor: '#7ce5c3',
         selectionBackground: '#2b504b', green: '#83d7a2', blue: '#82bcff',
-        cyan: '#86e6ce', brightCyan: '#96efcf', brightBlue: '#8ac1ff', red: '#ff876b'
+        cyan: '#86e6ce', brightCyan: '#96efcf', brightBlue: '#8ac1ff', red: '#ff876b',
+        magenta: '#dfa8f8', yellow: '#e3c583', brightBlack: '#93a4ab'
     }
 });
 const fit = new FitAddon.FitAddon();

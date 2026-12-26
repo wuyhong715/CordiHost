@@ -66,6 +66,12 @@ class HostIntegrationTest {
         assertEquals(run, host.state.value.runId)
         verifyProjectTools()
         captureRenderedScreen("terminal.png")
+        roundTrip(checkNotNull(host.activeFiles))
+        compose.onNodeWithContentDescription("文件交换").performClick()
+        compose.waitUntil(15000) { host.exchange.state.value.items.any { it.name == "测试项目 01.bin" } }
+        compose.onNodeWithText("测试项目 01.bin").assertIsDisplayed()
+        captureRenderedScreen("exchange.png")
+        compose.onNodeWithText("关闭").performClick()
         compose.onNodeWithContentDescription("返回工作区").performClick()
         compose.onNodeWithText("进入终端").performClick()
         compose.onNodeWithContentDescription("停止会话").performClick()

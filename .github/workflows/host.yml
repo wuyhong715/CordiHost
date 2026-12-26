@@ -21,8 +21,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Verify loopback HTTPS proxy flow control
-        run: python3 guest/test_network.py
+      - name: Verify the loopback HTTPS proxy and file exchange
+        run: python3 -B -m unittest discover -s guest -p 'test_*.py'
       - name: Restore verified image from the exact guest sources
         uses: actions/cache@v5
         id: guest

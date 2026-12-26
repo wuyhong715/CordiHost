@@ -1,5 +1,10 @@
 package io.github.cordihost
 
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.compose.ui.test.*
@@ -80,12 +85,20 @@ class GuestConsoleTest {
             assertOutput(host, "printf 'client %s %s\\n' \"$(id -un)\" \"$(uname -m)\"", "client cordi aarch64")
             assertOutput(host, "curl -fsSI --max-time 35 https://deb.debian.org/debian/ >/dev/null && echo TLS-''PASS", "TLS-PASS")
             assertOutput(host, "echo persisted > ~/cordihost-test && echo DISK-''OK", "DISK-OK")
+            roundTrip(checkNotNull(host.activeFiles))
+            assertOutput(host, "test \"$(stat -c %s 'Share/测试项目 01.bin')\" = 65537 && echo SHARE-''OK", "SHARE-OK")
+            compose.runOnUiThread { host.keys("clear\r") }
+            assertOutput(host, "uname -srm", "Linux ")
+            assertOutput(host, "git --version", "git version ")
+            assertOutput(host, "python3 --version", "Python 3.")
+            assertOutput(host, "ls -1 Share/", "测试项目 01.bin")
             val rendered = AtomicReference("false")
             val root = compose.activity.window.decorView
             compose.waitUntil(20000) {
                 compose.runOnUiThread {
                     webView(root)?.evaluateJavascript(
-                        "root.clientHeight > 100 && document.body.innerText.includes('DISK-OK')",
+                        "root.clientHeight > 100 && document.body.innerText.includes('Python 3.') && " +
+                            "document.body.innerText.includes('测试项目 01.bin')",
                         rendered::set
                     )
                 }
@@ -93,14 +106,32 @@ class GuestConsoleTest {
             }
             captureRenderedScreen("linux.png")
             compose.onNodeWithContentDescription("图形桌面").performClick()
+            compose.runOnUiThread {
+                compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            }
+            compose.waitUntil(15000) { context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE }
             compose.waitUntil(60000) { host.desktop.value != null || host.state.value.desktopError != null }
             assertNotNull(host.state.value.desktopError, host.desktop.value)
             assertOutput(host, "until test -e /tmp/cordi-xterm-ready; do sleep 1; done; echo XTERM-''READY", "XTERM-READY")
+            waitForDesktop(host)
             compose.onNodeWithContentDescription("Linux 桌面").performTouchInput { click(center) }
             assertOutput(host,
                 "python3 -c 'from Xlib import display; p=display.Display().screen().root.query_pointer(); print(\"xy\", round(p.root_x/10), round(p.root_y/10))'",
                 "xy 51 32")
+            compose.onNodeWithContentDescription("桌面输入").performClick()
+            compose.onNode(hasSetTextAction()).performTextInput("uname -srm; touch /tmp/desktop-input")
+            compose.onNodeWithText("↵").performClick()
+            compose.onNodeWithContentDescription("桌面输入").performClick()
+            assertOutput(host,
+                "for i in {1..25}; do test -f /tmp/desktop-input && break; sleep 1; done; test -f /tmp/desktop-input && echo INPUT-''OK",
+                "INPUT-OK")
+            // Keep the Compose clock moving for the panel's periodic frame requests.
+            compose.mainClock.advanceTimeBy(500)
             captureRenderedScreen("android-desktop.png")
+            compose.runOnUiThread {
+                compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            compose.waitUntil(15000) { context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT }
             compose.onNodeWithContentDescription("返回终端").performClick()
             compose.onNodeWithContentDescription("停止会话").performClick()
             compose.onNodeWithText("停止").performClick()
@@ -114,11 +145,39 @@ class GuestConsoleTest {
         }
     }
 
+    private fun waitForDesktop(host: HostController) {
+        val deadline = SystemClock.elapsedRealtime() + 60000
+        val region = IntArray(800 * 160)
+        var previous: Bitmap? = null
+        var ready = false
+        while (SystemClock.elapsedRealtime() < deadline) {
+            // A real-time sleep alone does not execute delay() in a LaunchedEffect
+            // under the Compose test dispatcher. Let the UI request new frames.
+            compose.mainClock.advanceTimeBy(210)
+            SystemClock.sleep(180)
+            val frame = host.desktop.value ?: continue
+            if (frame === previous) continue
+            previous = frame
+            frame.getPixels(region, 0, 800, 90, 95, 800, 160)
+            if (region.count { Color.green(it) > 150 } > 250) {
+                ready = true
+                break
+            }
+        }
+        previous?.let { image ->
+            context.openFileOutput("linux-decoded.png", Context.MODE_PRIVATE).use {
+                assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        assertTrue("No text in the decoded Android desktop", ready)
+    }
+
     private fun assertOutput(host: HostController, command: String, expected: String) {
+        var cursor = 0L
+        while (true) cursor = host.terminal.after(cursor)?.first ?: break
         compose.runOnUiThread { host.keys("$command\r") }
         val end = SystemClock.elapsedRealtime() + 55000
         var text = ""
-        var cursor = 0L
         while (SystemClock.elapsedRealtime() < end) {
             host.terminal.after(cursor)?.let {
                 cursor = it.first

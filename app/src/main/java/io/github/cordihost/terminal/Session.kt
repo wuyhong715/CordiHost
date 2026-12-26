@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 abstract class Session(val guest: Boolean) : Closeable {
+    internal abstract val files: WorkspaceFiles?
     private val queue = Channel<ByteArray>(256)
     private val closed = AtomicBoolean()
     protected abstract val output: OutputStream
@@ -62,6 +63,9 @@ abstract class Session(val guest: Boolean) : Closeable {
 }
 
 class GuestSession(service: IVirtualMachineHost, instance: String, memoryMiB: Int) : Session(true) {
+    private val exchange = GuestFiles(::send)
+    internal override var files: WorkspaceFiles? = null
+        private set
     private val connection: ParcelFileDescriptor
     private val input: ParcelFileDescriptor.AutoCloseInputStream
     override val output: OutputStream
@@ -79,9 +83,16 @@ class GuestSession(service: IVirtualMachineHost, instance: String, memoryMiB: In
         }
     }
 
-    override fun receive(consume: (Packet) -> Unit) = ConsoleCodec.read(input, consume)
+    override fun receive(consume: (Packet) -> Unit) = ConsoleCodec.read(input) { packet ->
+        when (packet.type) {
+            "CAPS" -> if ("share-v1" in packet.text().split(' ')) files = exchange
+            "FOK", "FERR" -> exchange.receive(packet)
+            else -> consume(packet)
+        }
+    }
 
     override fun disconnect() {
+        exchange.close()
         runCatching { Os.shutdown(connection.fileDescriptor, OsConstants.SHUT_RDWR) }
         runCatching { output.close() }
         runCatching { input.close() }
@@ -89,12 +100,14 @@ class GuestSession(service: IVirtualMachineHost, instance: String, memoryMiB: In
 }
 
 class LocalSession(context: Context) : Session(false) {
+    internal override val files: WorkspaceFiles
     private val process: Process
     private val shellName: String
     override val output: OutputStream get() = process.outputStream
 
     init {
         val home = File(context.filesDir, "home").apply { mkdirs() }
+        files = LocalFiles(home)
         val prefix = File(context.filesDir, "usr").apply { mkdirs() }
         val bin = File(prefix, "bin").apply { mkdirs() }
         val native = File(context.applicationInfo.nativeLibraryDir)

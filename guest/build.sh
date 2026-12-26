@@ -28,6 +28,8 @@ mmdebstrap --mode=root --variant=minbase --aptopt='Acquire::Retries "3"' \
 kver=$(basename "$root"/lib/modules/*)
 mkdir -p "$root/usr/local/lib"
 cp /src/files/network.py "$root/usr/local/lib/cordi_network.py"
+cp /src/files/exchange.py "$root/usr/local/lib/cordi_exchange.py"
+mkdir -m 700 "$root/etc/skel/Share"
 echo 'Acquire::https::Proxy "http://127.0.0.1:3128";' > "$root/etc/apt/apt.conf.d/90cordihost"
 cp /src/files/cordi-init "$root/usr/local/sbin/"
 cp /src/files/bridge.py "$root/usr/local/sbin/cordi-bridge"

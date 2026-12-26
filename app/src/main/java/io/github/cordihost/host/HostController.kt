@@ -18,6 +18,7 @@ import io.github.cordihost.terminal.LocalSession
 import io.github.cordihost.terminal.Packet
 import io.github.cordihost.terminal.Session
 import io.github.cordihost.terminal.TerminalHistory
+import io.github.cordihost.terminal.WorkspaceFiles
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -58,6 +59,11 @@ class HostController(
     private var probeJob: Job? = null
     private var service: IVirtualMachineHost? = null
     private var session: Session? = null
+    internal val activeFiles: WorkspaceFiles?
+        get() = if (current.value.phase == Phase.ACTIVE) session?.files else null
+    internal val exchange = DocumentExchange(context, scope) { run ->
+        if (current.value.runId == run) activeFiles else null
+    }
     private var timeout: Job? = null
     private var permissionTimer: Job? = null
     @Volatile private var reason: String? = null
@@ -315,6 +321,7 @@ class HostController(
         } finally {
             timeout?.cancel()
             network?.close()
+            exchange.reset()
             session = null
         }
     }
@@ -369,6 +376,7 @@ class HostController(
         val state = current.value
         if (!state.busy || state.phase == Phase.STOPPING) return
         userStopped = true
+        exchange.reset()
         current.update { it.copy(phase = Phase.STOPPING, progress = "正在停止") }
         timeout?.cancel()
         if (state.activeGuest) {
