@@ -227,7 +227,7 @@ class SoftwareSessionTest {
                 false
             }
         }
-        compose.mainClock.advanceTimeBy(2100)
+        compose.mainClock.advanceTimeBy(3800)
         compose.waitForIdle()
         compose.onNodeWithText("正在打开文件", substring = true).assertDoesNotExist()
         val frame = checkNotNull(host.desktop.value)

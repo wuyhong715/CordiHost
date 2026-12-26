@@ -330,9 +330,10 @@ internal class DesktopChecks(
         captureRenderedScreen("desktop-files.png", ::visibleFolders)
         compose.onNodeWithText("图片").performClick()
         window("Ristretto")
-        until("painted photo") {
+        until("painted photo and thumbnail") {
             host.desktop.value?.let { !visibleFolders(it) &&
-                colors(it) { r, g, b -> g - r > 25 && g > 65 && b > 70 } > 3600 } == true
+                colors(it) { r, g, b -> g - r > 25 && g > 65 && b > 70 } > 3600 &&
+                pixels(it, 8, 111, 52, 75) { r, g, b -> g-r > 25 && g in 60..180 && b > 60 } > 650 } == true
         }
         captureRenderedScreen("desktop-images.png")
         compose.onNodeWithText("软件中心").performClick()
@@ -357,8 +358,13 @@ internal class DesktopChecks(
             }
         }
         change("最大化") { it.active && it.maximized }
+        // IceWM updates the window state before GTK has painted its new area.
+        fun filled(bitmap: Bitmap) = colors(bitmap) { r, g, b ->
+            r in 42..49 && g in 42..49 && b in 42..49
+        } > 18000
+        until("maximized editor body") { host.desktop.value?.let(::filled) == true }
         repaint()
-        captureRenderedScreen("desktop-maximized.png")
+        captureRenderedScreen("desktop-maximized.png", ::filled)
         button("切换窗口")
         change("还原") { it.active && !it.maximized }
         button("切换窗口")
@@ -381,6 +387,14 @@ internal class DesktopChecks(
         image.getPixels(pixels, 0, image.width, 0, 0, image.width, image.height)
         if (image !== frame) image.recycle()
         return pixels.count { selected(Color.red(it), Color.green(it), Color.blue(it)) }
+    }
+
+    private inline fun pixels(bitmap: Bitmap, x: Int, y: Int, w: Int, h: Int,
+                              selected: (Int, Int, Int) -> Boolean): Int {
+        if (bitmap.width < x+w || bitmap.height < y+h) return 0
+        val data = IntArray(w*h)
+        bitmap.getPixels(data, 0, w, x, y, w, h)
+        return data.count { selected(Color.red(it), Color.green(it), Color.blue(it)) }
     }
 
     /** Exercise the same visible transactions the GTK front end launches.
@@ -436,23 +450,37 @@ internal class DesktopChecks(
         repaint()
         key(KeyEvent.KEYCODE_F, ctrl = true)
         compose.runOnUiThread { assertTrue(host.sendDesktopText("geany", false)) }
+        fun mint(r: Int, g: Int, b: Int) = g > 200 && b in 150..225 && r in 85..170 && g-r > 65
         until("filtered software center with the Geany launch button", 45000) {
             val bitmap = host.desktop.value ?: return@until false
             if (bitmap.width != 720 || bitmap.height != 1200) return@until false
             // The installed application's mint Open button is immediately
             // left of Remove. On a fresh installation this column is empty.
-            val buttons = IntArray(110 * 480)
-            bitmap.getPixels(buttons, 0, 110, 453, 355, 110, 480)
-            buttons.count {
-                val g = Color.green(it)
-                val r = Color.red(it)
-                g > 200 && Color.blue(it) in 150..225 && r in 85..170 && g-r > 65
-            } > 1500
+            // Wait for the filter to remove other rows' Install buttons.
+            pixels(bitmap, 453, 355, 110, 480, ::mint) > 1500 &&
+                pixels(bitmap, 570, 355, 90, 480, ::mint) < 500
         }
         repaint()
         captureRenderedScreen("desktop-installed.png")
         key(KeyEvent.KEYCODE_ENTER)
-        window("Geany")
+        val editor = window("Geany")
+        until("Geany replaces the catalogue") {
+            host.desktop.value?.let { pixels(it, 453, 355, 110, 480, ::mint) < 500 } == true
+        }
+        // Use short ASCII keystrokes. Unlike IME paste, they cannot put the
+        // expected answer onto the clipboard before Geany copies it back.
+        val first = "# CordiHost on Android"
+        val second = "echo Hello from Debian 13"
+        compose.runOnUiThread { assertTrue(host.sendDesktopText(first, false)) }
+        key(KeyEvent.KEYCODE_ENTER)
+        compose.runOnUiThread { assertTrue(host.sendDesktopText(second, false)) }
+        key(KeyEvent.KEYCODE_A, ctrl = true)
+        key(KeyEvent.KEYCODE_C, ctrl = true)
+        until("read back two lines typed into the installed Geany editor", 60000) {
+            val copied = runBlocking { host.readDesktopClipboard() }
+            copied?.trim() == "$first\n$second"
+        }
+        window("Geany", editor.id)
         repaint()
         captureRenderedScreen("desktop-geany.png")
         Log.i("CordiCheck", "Downloaded Geany, refreshed the GTK catalogue and launched the installed desktop app")

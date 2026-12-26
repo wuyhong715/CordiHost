@@ -12,6 +12,22 @@ spec.loader.exec_module(desktop)
 
 
 class DisplayTest(unittest.TestCase):
+    def test_atom_ids_are_reused_only_within_the_same_x_server(self):
+        d = desktop.Desktop(lambda *_: None)
+        try:
+            server = Mock()
+            d.display = server
+            server.intern_atom.return_value = 14
+            self.assertEqual(d._atom('_NET_WM_STATE'), 14)
+            self.assertEqual(d._atom('_NET_WM_STATE'), 14)
+            server.intern_atom.assert_called_once_with('_NET_WM_STATE')
+            d._finish()
+            d.display = Mock()
+            d.display.intern_atom.return_value = 29
+            self.assertEqual(d._atom('_NET_WM_STATE'), 29)
+        finally:
+            d.close()
+
     def test_offscreen_damage_is_clipped(self):
         self.assertIsNone(desktop.region([(-80, 2, 12, 72), (1000, 0, 4, 4)], 720, 1024))
         self.assertEqual(desktop.region([(1, 2, 4, 8), (6, 9, 12, 7)], 720, 1024), (1, 2, 17, 14))

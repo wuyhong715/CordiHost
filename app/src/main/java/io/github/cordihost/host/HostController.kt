@@ -611,7 +611,7 @@ class HostController(
     }
 
     internal fun requestWindows() {
-        if (foreground && current.value.workstation) display.input("WINDOWS")
+        if (foreground && current.value.workstation) display.requestWindows()
     }
 
     internal fun windowAction(id: Long, action: WindowAction) {

@@ -5,7 +5,7 @@ separate lifetimes. No network display listener is needed. A single worker
 owns the X connection, so launching a GUI or encoding a frame does not stop
 the serial protocol from processing keystrokes, network ACKs or shutdown.
 """
-from collections import deque
+from collections import OrderedDict, deque
 import io
 import json
 import os
@@ -153,7 +153,8 @@ class Desktop:
         self.capture = None
         self.pointer_position = None
         self.mode = MODES[0]
-        self.registered = set()
+        self.atoms = {}
+        self.backgrounds = OrderedDict()
         self.last_full = 0
         self.painted = False
         self.buttons = set()
@@ -277,27 +278,73 @@ class Desktop:
         return subprocess.run(args, input=data, stdin=DEVNULL if data is None else None,
                               stdout=DEVNULL, stderr=DEVNULL, check=True, timeout=12)
 
+    def _atom(self, name):
+        # These identifiers are constant for the lifetime of the X server.
+        # Resolving every one for every window requires a synchronous reply.
+        if name not in self.atoms:
+            self.atoms[name] = self.display.intern_atom(name)
+        return self.atoms[name]
+
+    def _switch_output(self, w, h):
+        """Resize our single Xvfb output without starting three xrandr processes."""
+        from Xlib.ext import randr
+        screen = self.root.xrandr_get_screen_resources_current()
+        if len(screen.outputs) != 1 or len(screen.crtcs) != 1:
+            raise RuntimeError('未找到桌面显示器')
+        output, crtc = screen.outputs[0], screen.crtcs[0]
+        target = next((m.id for m in screen.modes if (m.width, m.height) == (w, h)), None)
+        if target is None:
+            # Xvfb advertises only its initial mode. Use the same 60 Hz
+            # timings as our previous xrandr --newmode invocation.
+            name = f'{w}x{h}'
+            info = dict(id=0, width=w, height=h, dot_clock=(w+160)*(h+24)*60,
+                        h_sync_start=w+40, h_sync_end=w+80, h_total=w+160, h_skew=0,
+                        v_sync_start=h+3, v_sync_end=h+9, v_total=h+24,
+                        name_length=len(name), flags=randr.HSyncNegative | randr.VSyncPositive)
+            target = self.root.xrandr_create_mode(info, name).mode
+            self.display.xrandr_add_output_mode(output, target)
+            screen = self.root.xrandr_get_screen_resources_current()
+
+        def activate(mode, outputs):
+            reply = self.display.xrandr_set_crtc_config(
+                crtc, screen.config_timestamp, 0, 0, mode, randr.Rotate_0, outputs)
+            if reply.status != randr.SetConfigSuccess:
+                raise RuntimeError('切换分辨率失败')
+
+        def size(width, height):
+            # Match Xvfb's default 100 dpi, including after repeated rotations.
+            self.root.xrandr_set_screen_size(width, height, round(width*.254), round(height*.254))
+
+        before = self.display.xrandr_get_crtc_info(crtc, screen.config_timestamp)
+        # The active scanout can exceed one edge of the new root when the
+        # phone rotates. Keep other clients out of this short transition.
+        self.display.grab_server()
+        try:
+            activate(0, [])
+            try:
+                size(w, h)
+                activate(target, [output])
+            except Exception:
+                if before.mode:
+                    size(before.width, before.height)
+                    activate(before.mode, [output])
+                raise
+        finally:
+            self.display.ungrab_server()
+            self.display.flush()
+
     def resize(self, mode):
         w, h = mode
-        running = bool(self.registered)
-        name = f'{w}x{h}'
-        if mode not in self.registered:
-            # Xvfb implements RandR but only advertises the initial mode.
-            timing = (w, w+40, w+80, w+160, h, h+3, h+9, h+24)
-            self.run('xrandr', '--newmode', name, f'{(w+160)*(h+24)*60/1e6:.2f}',
-                     *map(str, timing), '-hsync', '+vsync')
-            self.run('xrandr', '--addmode', 'screen', name)
-            self.registered.add(mode)
         self.release_buttons()
         self.pointer_position = None
-        self.run('xrandr', '--output', 'screen', '--mode', name)
+        self._switch_output(w, h)
         actual = self.root.get_geometry()
         if (actual.width, actual.height) != mode:
             raise RuntimeError('X11 未能切换分辨率')
         self.mode = mode
         self.painted = False
         self.waiting = time.monotonic()
-        if running:
+        if self.capture is not None:
             self._fit_windows(w, h)
         self._wallpaper(w, h)
 
@@ -307,7 +354,16 @@ class Desktop:
         from PIL import Image, ImageOps
         from Xlib import X
         try:
-            with Image.open(os.path.expanduser('~/.icewm/themes/Cordi/wall.png')) as source:
+            path = os.path.expanduser('~/.icewm/themes/Cordi/wall.png')
+            stat = os.stat(path)
+            key = (width, height, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            if key in self.backgrounds:
+                self.backgrounds.move_to_end(key)
+                self.root.change_attributes(background_pixmap=self.backgrounds[key])
+                self.root.clear_area()
+                self.display.sync()
+                return
+            with Image.open(path) as source:
                 if source.width * source.height > 16000000:
                     raise ValueError('background too large')
                 picture = ImageOps.fit(source.convert('RGB'), (width, height),
@@ -329,16 +385,22 @@ class Desktop:
             self.root.change_attributes(background_pixmap=surface)
             self.root.clear_area()
             self.display.sync()
+        except Exception:
+            surface.free()
+            raise
         finally:
             gc.free()
-            # The server retains the root's reference until the next resize.
-            surface.free()
+        # Keep only the current and previous orientation. Rotating back on
+        # phones avoids decoding, scaling and uploading the same pixels.
+        self.backgrounds[key] = surface
+        if len(self.backgrounds) > 2:
+            self.backgrounds.popitem(last=False)[1].free()
 
     def _fit_windows(self, width, height):
         # IceWM already moves maximized windows and the taskbar. Some
         # clients (notably xterm) retain their old size across a rotation.
-        from Xlib import X, error
-        atom = self.display.intern_atom
+        from Xlib import X, error, protocol
+        atom = self._atom
         maximized = {atom('_NET_WM_STATE_MAXIMIZED_' + axis) for axis in ('HORZ', 'VERT')}
         for item in self.windows():
             try:
@@ -352,9 +414,15 @@ class Desktop:
                 y = max(0, min(top-38, height-h-84))
                 if ((old_w, old_h) != (w, h) or left+w > width-2 or
                         top+h > height-42 or left < 2 or top < 38):
-                    self.run('wmctrl', '-ir', hex(item['id']), '-e', f'0,{x},{y},{w},{h}')
-            except (error.XError, subprocess.SubprocessError):
+                    # EWMH, just like wmctrl -e 0,x,y,w,h. One request per
+                    # window, no extra guest process during a rotation.
+                    change = protocol.event.ClientMessage(
+                        window=win, client_type=atom('_NET_MOVERESIZE_WINDOW'),
+                        data=(32, [0x0f00, x, y, w, h]))
+                    self.root.send_event(change, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+            except error.XError:
                 continue  # The application may have closed during resize.
+        self.display.flush()
 
     def open(self):
         if self.display:
@@ -409,7 +477,8 @@ class Desktop:
         self.thread.join(4)
 
     def _finish(self):
-        self.registered.clear()
+        self.atoms.clear()
+        self.backgrounds.clear()  # closing the server below releases its pixmaps
         self.buttons.clear()
         self.pointer_position = None
         if self.selection:
@@ -480,13 +549,13 @@ class Desktop:
     def windows(self):
         from Xlib import X
         def prop(win, name, count):
-            value = win.get_property(self.display.intern_atom(name), X.AnyPropertyType, 0, count)
+            value = win.get_property(self._atom(name), X.AnyPropertyType, 0, count)
             return value.value if value else None
 
         active = prop(self.root, '_NET_ACTIVE_WINDOW', 1)
         ids = prop(self.root, '_NET_CLIENT_LIST_STACKING', 256)
-        maximized = {self.display.intern_atom('_NET_WM_STATE_MAXIMIZED_' + axis) for axis in ('HORZ', 'VERT')}
-        hidden = self.display.intern_atom('_NET_WM_STATE_HIDDEN')
+        maximized = {self._atom('_NET_WM_STATE_MAXIMIZED_' + axis) for axis in ('HORZ', 'VERT')}
+        hidden = self._atom('_NET_WM_STATE_HIDDEN')
         items = []
         if ids is not None:
             for wid in reversed(ids):

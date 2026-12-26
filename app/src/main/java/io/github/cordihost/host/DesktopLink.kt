@@ -120,6 +120,8 @@ internal class DesktopLink(
     private val clients = MutableStateFlow<List<DesktopWindow>>(emptyList())
     val windows = clients.asStateFlow()
     private var frameAt = 0L
+    private var windowsAt = 0L
+    private val listing = AtomicBoolean()
     private var differential = false
     private val waiting = AtomicBoolean()
     private val needsFull = AtomicBoolean(true)
@@ -136,12 +138,22 @@ internal class DesktopLink(
         cancelClipboard()
         picture.value = null
         clients.value = emptyList()
+        listing.set(false)
         waiting.set(false)
         unchanged.set(0)
         needsFull.set(true)
     }
 
     fun interval(software: Boolean): Long = frameInterval(unchanged.get(), software)
+
+    /** The launcher and the window sheet can poll at the same time. Keep at
+     * most one unanswered X11 query in the guest's input queue. */
+    fun requestWindows(now: Long = SystemClock.elapsedRealtime()) {
+        if (listing.get() && now - windowsAt < 10000L) return
+        windowsAt = now
+        listing.set(true)
+        if (!input("WINDOWS")) listing.set(false)
+    }
 
     fun requestFrame(force: Boolean, modern: Boolean) {
         val now = SystemClock.elapsedRealtime()
@@ -201,7 +213,10 @@ internal class DesktopLink(
                 val text = runCatching { body.decodeToString(8, body.size, throwOnInvalidSequence = true) }.getOrNull()
                 if (pending.compareAndSet(request, null)) request.result.complete(text?.takeIf(::validDesktopText))
             }
-            "WINDOWS" -> clients.value = runCatching { decodeWindows(packet.text()) }.getOrElse { emptyList() }
+            "WINDOWS" -> {
+                clients.value = runCatching { decodeWindows(packet.text()) }.getOrElse { emptyList() }
+                listing.set(false)
+            }
             "DESKERR" -> {
                 cancelClipboard()
                 error(packet.text().take(160))

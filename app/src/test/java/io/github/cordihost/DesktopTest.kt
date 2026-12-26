@@ -17,6 +17,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DesktopTest {
+    @Test fun pendingWindowQueriesNeverPileUpBehindSlowDesktopApps() {
+        val sent = mutableListOf<String>()
+        var accepting = true
+        val link = DesktopLink({ sent.add(it.decodeToString().split(' ')[1]); accepting }) {}
+        repeat(100) { link.requestWindows(it * 100L) }
+        assertEquals(listOf("WINDOWS"), sent)
+        assertTrue(link.input("X", "key a"))
+        link.requestWindows(10000)
+        assertEquals(listOf("WINDOWS", "X", "WINDOWS"), sent)
+        link.receive(Packet("WINDOWS", "[]".toByteArray()))
+        link.requestWindows(10001)
+        link.reset()
+        accepting = false
+        link.requestWindows(10002)
+        accepting = true
+        link.requestWindows(10003)
+        link.requestWindows(10004)
+        assertEquals(5, sent.count { it == "WINDOWS" })
+    }
+
     @Test fun directTouchDoubleClicksRespectTheCurrentZoomAndAdjacentTargets() {
         val v = DesktopViewport()
         v.layout(360, 600, 720, 1200)

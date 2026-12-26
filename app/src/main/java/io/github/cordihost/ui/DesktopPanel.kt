@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -61,7 +62,11 @@ internal fun DesktopPanel(
     var sheet by rememberSaveable(state.runId) { mutableStateOf<DesktopSheet?>(null) }
     var input by rememberSaveable(state.runId) { mutableStateOf(false) }
     var draft by rememberSaveable(state.runId) { mutableStateOf("") }
-    var opening by rememberSaveable(state.runId) { mutableStateOf<String?>(null) }
+    var opening by rememberSaveable(state.runId) {
+        // The first frame can show only wallpaper while IceWM and XTerm
+        // are starting. Returning to an empty desktop later is valid.
+        mutableStateOf<String?>(if (state.workstation && frame == null && initialApp == null) "desktop" else null)
+    }
     var immersive by rememberSaveable(state.runId) { mutableStateOf(false) }
 
     fun open(which: DesktopSheet?) {
@@ -180,14 +185,21 @@ internal fun DesktopPanel(
                         onRelease = { if (surface === it) surface = null }
                     )
                 } else {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally,
+                    // Keep the last image visible through a RandR change.
+                    // A passive bitmap cannot send taps to old coordinates.
+                    if (current != null) {
+                        Image(current.asImageBitmap(), null, Modifier.fillMaxSize(), alpha = .58f)
+                    }
+                    Column(Modifier.clip(RoundedCornerShape(14.dp)).background(Console.copy(alpha = .93f))
+                        .padding(horizontal = 22.dp, vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         CircularProgressIndicator(Modifier.size(30.dp), strokeWidth = 3.dp)
                         Text(if (current == null) "正在启动 Debian 桌面…" else "正在调整到 ${mode.label}…",
                             color = Muted, fontSize = 14.sp)
                     }
                 }
-                if (state.desktopError == null) opening?.let { id ->
+                if (ready && state.desktopError == null) opening?.let { id ->
                     LaunchIndicator(id, host, Modifier.align(Alignment.BottomCenter)) { opening = null }
                 }
                 state.desktopError?.let { message ->

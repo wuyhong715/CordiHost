@@ -47,16 +47,24 @@ private val apps = listOf(
  * the request until the window is active. Never launch a second copy on timeout. */
 @Composable
 internal fun LaunchIndicator(id: String, host: HostController, modifier: Modifier, done: () -> Unit) {
-    val app = apps.firstOrNull { it.id == id } ?: return
+    val app = apps.firstOrNull { it.id == id }
+    if (app == null && id != "desktop") return
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val software = host.state.value.software
+    var slow by remember(id) { mutableStateOf(false) }
     var timeout by remember(id) { mutableStateOf(false) }
     LaunchedEffect(lifecycle, id) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            repeat(90) {
+            repeat(if (software) 100 else 90) {
                 host.requestWindows()
-                delay(if (it < 8) 600L else 1800L)
+                delay(when {
+                    it < 6 -> 650L
+                    software && it >= 14 -> 3500L
+                    else -> 1800L
+                })
+                if (it >= 10 && software) slow = true
                 if (host.windows.value.any { window ->
-                        window.active && window.program.contains(app.program, ignoreCase = true)
+                        app == null || (window.active && window.program.contains(app.program, ignoreCase = true))
                     }) {
                     done()
                     return@repeatOnLifecycle
@@ -71,9 +79,18 @@ internal fun LaunchIndicator(id: String, host: HostController, modifier: Modifie
         .semantics { liveRegion = LiveRegionMode.Polite }.clickable(onClickLabel = "隐藏提示", onClick = done)
         .padding(horizontal = 15.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (!timeout) CircularProgressIndicator(Modifier.size(17.dp), color = app.tint, strokeWidth = 2.dp)
-        Text(if (timeout) "尚未看到${app.name}，可在「切换窗口」中查看" else "正在打开${app.name}…",
-            color = if (timeout) Warm else TextMain, fontSize = 14.sp)
+        if (!timeout) CircularProgressIndicator(Modifier.size(17.dp), color = app?.tint ?: Mint, strokeWidth = 2.dp)
+        val message = when {
+            timeout -> "仍在等待窗口，可点「切换窗口」查看"
+            app == null -> "正在准备桌面窗口…"
+            else -> "正在打开${app.name}…"
+        }
+        Column {
+            Text(message, color = if (timeout) Warm else TextMain, fontSize = 14.sp)
+            if (!timeout && slow) {
+                Text("软件模拟启动较慢，轻点可隐藏提示", color = Muted, fontSize = 12.sp)
+            }
+        }
     }
 }
 
