@@ -2,6 +2,9 @@ package io.github.cordihost
 
 import io.github.cordihost.terminal.ConsoleCodec
 import io.github.cordihost.terminal.GuestNetwork
+import io.github.cordihost.terminal.NetworkAddress
+import io.github.cordihost.host.NetworkMode
+import io.github.cordihost.host.PreviewPort
 import io.github.cordihost.terminal.Packet
 import io.github.cordihost.terminal.PublicHttps
 import java.net.InetAddress
@@ -9,6 +12,59 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GuestNetworkTest {
+    private val flowId = byteArrayOf(0, 0, 0, 42)
+    private fun request(ip: String, port: Int): ByteArray {
+        val address = InetAddress.getByName(ip).address
+        return flowId + byteArrayOf(if (address.size == 4) 1 else 4) + address +
+            byteArrayOf((port shr 8).toByte(), port.toByte())
+    }
+
+    @Test fun numericSocketsAndSystemDnsAreSeparate() {
+        val (ipv4, length) = NetworkAddress.parse(request("1.1.1.1", 65535))!!
+        assertEquals(11, length)
+        assertTrue(ipv4.public)
+        assertFalse(ipv4.isDns)
+        val (ipv6, v6Length) = NetworkAddress.parse(request("2606:4700:4700::1111", 443))!!
+        assertEquals(23, v6Length)
+        assertTrue(ipv6.public)
+        assertEquals(443, ipv6.port)
+        val dns = NetworkAddress.parse(request("198.18.0.2", 53))!!.first
+        assertTrue(dns.isDns)
+        assertFalse(dns.public)
+        assertFalse(NetworkAddress.parse(request("198.18.0.2", 80))!!.first.isDns)
+        assertFalse(NetworkAddress.parse(request("1.1.1.1", 0))!!.first.public)
+        assertNull(NetworkAddress.parse(ByteArray(10)))
+        assertNull(NetworkAddress.parse(ByteArray(23)))
+        assertNull(NetworkAddress.parse(request("::1", 65535).copyOf(22)))
+    }
+
+    @Test fun deniedRequestsFailBeforeNetworkIo() {
+        for (mode in NetworkMode.entries) {
+            val sent = mutableListOf<ByteArray>()
+            GuestNetwork(mode, true) { sent.add(it) }.use { network ->
+                network.receive(Packet("TCPOPEN", request("127.0.0.1", 9090)))
+                network.receive(Packet("TCPOPEN", request("1.1.1.1", 443) + byteArrayOf(0)))
+                if (mode != NetworkMode.INTERNET) {
+                    network.receive(Packet("TCPOPEN", request("1.1.1.1", 443)))
+                    network.receive(Packet("UDPTX", request("198.18.0.2", 53) + ByteArray(20)))
+                }
+                if (mode == NetworkMode.OFFLINE) network.receive(Packet("NETOPEN", flowId + "example.org".toByteArray()))
+                assertEquals(when (mode) { NetworkMode.OFFLINE -> 4; NetworkMode.HTTPS -> 3; else -> 2 }, sent.size)
+                sent.forEach { assertArrayEquals(ConsoleCodec.guest("NETDONE", flowId), it) }
+            }
+        }
+    }
+
+    @Test fun previewOnlyOffersLoopbackUrlsAndValidPorts() {
+        assertEquals("http://127.0.0.1:8080/", PreviewPort(8080, 80).url)
+        for (port in listOf(0, -1, 1023, 65536)) {
+            assertThrows(IllegalArgumentException::class.java) { PreviewPort(port, 80) }
+        }
+        for (port in listOf(0, -1, 65536)) {
+            assertThrows(IllegalArgumentException::class.java) { PreviewPort(8080, port) }
+        }
+    }
+
     @Test fun acceptOnlyDomainNamesWithoutPortsOrIpLiterals() {
         for (name in listOf("deb.debian.org", "github.com", "registry.npmjs.org")) {
             assertTrue(PublicHttps.domain(name))

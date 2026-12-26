@@ -10,6 +10,7 @@ enum class Capability {
 }
 
 enum class Backend { AVF, NATIVE }
+enum class NetworkMode { OFFLINE, HTTPS, INTERNET }
 enum class Preference { AUTO, AVF, NATIVE }
 enum class Phase { IDLE, PREPARING, BOOTING, ACTIVE, STOPPING, FAILED }
 
@@ -17,7 +18,21 @@ data class Probe(val capability: Capability, val detail: String = "")
 
 object RuntimePolicy {
     const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
-    val memoryChoices = listOf(1024, 1536, 2048, 3072, 4096)
+    val memoryChoices = listOf(1024, 1536, 2048, 3072, 4096, 6144, 8192, 10240, 12288, 16384, 20480, 24576, 32768)
+    val diskChoices = listOf(4, 8, 16, 32, 64, 128, 256, 512, 1024)
+    const val GIB = 1024L * 1024 * 1024
+
+    fun diskBytes(gib: Int): Long {
+        require(gib in diskChoices)
+        return gib * GIB
+    }
+
+    fun networkMode(saved: String?, existing: Boolean, wasHttps: Boolean): NetworkMode =
+        NetworkMode.entries.firstOrNull { it.name == saved } ?: when {
+            wasHttps -> NetworkMode.HTTPS
+            existing -> NetworkMode.OFFLINE
+            else -> NetworkMode.INTERNET
+        }
 
     fun shouldRequest(access: Access, foreground: Boolean, alreadyAsked: Boolean): Boolean =
         foreground && !alreadyAsked && access == Access.NEEDS_CONSENT

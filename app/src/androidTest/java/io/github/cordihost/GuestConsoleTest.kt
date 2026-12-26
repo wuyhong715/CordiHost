@@ -81,7 +81,7 @@ class GuestConsoleTest {
         try {
             compose.runOnUiThread {
                 host.preference(Preference.AVF)
-                host.https(true)
+                host.networkMode(NetworkMode.INTERNET)
             }
             compose.waitUntil(15000) { host.state.value.selection == Backend.AVF }
             compose.onNodeWithText("启动虚拟机").performClick()
@@ -90,14 +90,19 @@ class GuestConsoleTest {
             assertEquals("${state.error} ${state.diagnostic}", Phase.ACTIVE, state.phase)
             assertTrue(machine.bound)
             compose.waitUntil(20000) { host.state.value.online }
+            assertTrue(host.state.value.publicNetwork)
             compose.waitUntil(15000) {
                 compose.onAllNodesWithContentDescription("图形桌面").fetchSemanticsNodes().isNotEmpty()
             }
             assertOutput(host, "printf 'client %s %s\\n' \"$(id -un)\" \"$(uname -m)\"", "client cordi aarch64")
-            assertOutput(host, "curl -fsSI --max-time 35 https://deb.debian.org/debian/ >/dev/null && echo TLS-''PASS", "TLS-PASS")
+            assertOutput(host, "getent ahostsv4 deb.debian.org >/dev/null && echo DNS-''PASS", "DNS-PASS")
+            assertOutput(host, "curl --noproxy '*' -4 -fsSI --max-time 42 https://deb.debian.org/debian/ >/dev/null && echo TLS-''PASS", "TLS-PASS")
+            assertOutput(host, "curl -x http://127.0.0.1:3128 -fsSI --max-time 40 https://deb.debian.org/debian/ >/dev/null && echo PROXY-''PASS", "PROXY-PASS")
             assertOutput(host, "echo persisted > ~/cordihost-test && echo DISK-''OK", "DISK-OK")
+            verifyPreview(host)
+            verifyAndroidAgent(host)
             roundTrip(checkNotNull(host.activeFiles))
-            assertOutput(host, "test \"$(stat -c %s 'Share/测试项目 01.bin')\" = 65537 && echo SHARE-''OK", "SHARE-OK")
+            assertOutput(host, "test \"$(stat -c %s 'Share/测试项目 01.bin')\" = 327681 && echo SHARE-''OK", "SHARE-OK")
             compose.runOnUiThread { host.keys("clear\r") }
             assertOutput(host, "uname -srm", "Linux ")
             assertOutput(host, "git --version", "git version ")
@@ -152,10 +157,52 @@ class GuestConsoleTest {
         } finally {
             compose.runOnUiThread {
                 host.stop()
-                host.https(false)
+                host.networkMode(NetworkMode.OFFLINE)
                 host.preference(Preference.AUTO)
             }
         }
+    }
+
+    private fun verifyPreview(host: HostController) {
+        compose.runOnUiThread {
+            host.keys("python3 -m http.server 8765 --bind 127.0.0.1 >/tmp/preview.log 2>&1 &\r")
+        }
+        assertOutput(host, "curl --retry 12 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8765/cordihost-test | grep -q persisted && echo HTTP-''READY", "HTTP-READY")
+        compose.runOnUiThread { host.addPreview(18765, 8765) }
+        compose.waitUntil(10000) { host.state.value.previews.isNotEmpty() }
+        compose.onNodeWithContentDescription("Agent 与目录").performClick()
+        compose.onNodeWithText("添加映射").performScrollTo()
+        compose.onNodeWithText("http://127.0.0.1:18765/").assertIsDisplayed()
+        captureRenderedScreen("preview.png")
+        for (i in 1..2) {
+            val response = Socket("127.0.0.1", 18765).use { socket ->
+                socket.soTimeout = 20000
+                socket.getOutputStream().write("GET /cordihost-test HTTP/1.0\r\nHost: localhost\r\n\r\n".toByteArray())
+                socket.getInputStream().bufferedReader().readText()
+            }
+            assertTrue(response, response.contains("200 OK") && response.trimEnd().endsWith("persisted"))
+        }
+        compose.onNodeWithContentDescription("关闭映射 18765").performClick()
+        compose.onNodeWithContentDescription("返回").performClick()
+        assertTrue(host.state.value.previews.isEmpty())
+        assertTrue(runCatching { Socket("127.0.0.1", 18765).close() }.isFailure)
+    }
+
+    private fun verifyAndroidAgent(host: HostController) {
+        assertOutput(host, "cordi dirs >/dev/null 2>&1 || echo DENIED-''PASS", "DENIED-PASS")
+        compose.onNodeWithContentDescription("Agent 与目录").performClick()
+        compose.onNodeWithContentDescription("允许本次会话访问 Android 工具").performClick()
+        assertTrue(host.state.value.bridgeEnabled)
+        compose.onNodeWithContentDescription("返回").performClick()
+        assertOutput(host, "cordi status | grep -q AVF && echo ANDROID-''STATUS", "ANDROID-STATUS")
+        assertOutput(host, """echo '{"jsonrpc":"2.0","id":7,"method":"tools/list"}' | cordi mcp | grep -q android_pull && echo MCP-''OK""", "MCP-OK")
+        compose.runOnUiThread { host.keys("cordi send 'CordiHost approval test' || touch /tmp/denied\r") }
+        compose.waitUntil(15000) { host.agent.activity.value?.prompt != null }
+        compose.onNodeWithText("CordiHost approval test").assertIsDisplayed()
+        captureRenderedScreen("consent.png")
+        compose.onNodeWithText("拒绝").performClick()
+        assertOutput(host, "test -f /tmp/denied && echo CONSENT-''OK", "CONSENT-OK")
+        compose.runOnUiThread { host.enableBridge(false) }
     }
 
     // The 1024 x 640 XTerm fixture has a banner at y=120 and a prompt at y=170.
@@ -235,13 +282,14 @@ class GuestConsoleTest {
         }
         override fun releaseService() { bound = false }
         override fun probe() = "0\nOnly non-protected VMs are supported."
-        override fun hasDisk(instance: String) = false
+        override fun diskCapacity(instance: String) = 0
         override fun deleteDisk(instance: String) = error("Not a persistent VM")
         override fun stop() = close()
         override fun destroy() = close()
         override fun close() { socket?.close() }
 
-        override fun start(instance: String, memoryMiB: Int, console: ParcelFileDescriptor) {
+        override fun start(instance: String, memoryMiB: Int, diskGiB: Int, matchHost: Boolean,
+                           internet: Boolean, console: ParcelFileDescriptor) {
             check(!reject) { "模拟设备拒绝创建虚拟机" }
             val link = Socket("127.0.0.1", 14765)
             socket = link

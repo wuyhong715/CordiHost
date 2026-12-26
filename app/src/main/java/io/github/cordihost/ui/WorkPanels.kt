@@ -44,7 +44,8 @@ import kotlinx.coroutines.delay
 
 @Composable
 internal fun TerminalPanel(
-    state: HostState, host: HostController, back: () -> Unit, showDesktop: () -> Unit, stop: () -> Unit
+    state: HostState, host: HostController, back: () -> Unit, showDesktop: () -> Unit,
+    stop: () -> Unit, showAgent: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -61,7 +62,7 @@ internal fun TerminalPanel(
                     if (active) Mint else Muted
                 )
             }
-            if (active && host.activeFiles != null) FileAction(host.exchange, state.runId)
+            if (active && host.activeFiles != null) FileAction(host.exchange, state.runId, host.activeFiles?.modern == true)
             if (state.activeGuest) IconAction(Glyph.Desktop, "图形桌面", { keyboard?.hide(); showDesktop() })
             if (active) IconAction(Glyph.Keyboard, "显示键盘", { console?.keyboard() })
             if (state.busy && (state.phase != Phase.STOPPING || state.ableToForceStop)) {
@@ -93,6 +94,10 @@ internal fun TerminalPanel(
                     .padding(vertical = 4.dp, horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                if (state.bridgeAvailable) {
+                    IconAction(Glyph.Link, "Agent 与目录", { keyboard?.hide(); showAgent() },
+                        tint = if (state.bridgeEnabled) Mint else Muted)
+                }
                 IconAction(Glyph.Paste, "粘贴", {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
                     val text = clipboard.primaryClip?.getItemAt(0)?.text?.toString()

@@ -36,17 +36,25 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.cordihost.host.*
 
-private enum class Page { HOME, DETAILS, TERMINAL, DESKTOP }
+private enum class Page { HOME, DETAILS, TERMINAL, DESKTOP, AGENT }
 private enum class Confirmation { STOP, FORCE, WIPE, ROOT }
 
 @Composable
-fun CordiHost(host: HostController) {
+internal fun CordiHost(host: HostController, share: IncomingShare? = null, consumed: () -> Unit = {}) {
     val state by host.state.collectAsStateWithLifecycle()
     var page by rememberSaveable { mutableStateOf(Page.HOME) }
     var confirmation by rememberSaveable { mutableStateOf<Confirmation?>(null) }
     var openRun by rememberSaveable { mutableLongStateOf(-1L) }
     val stop = { confirmation = if (state.ableToForceStop) Confirmation.FORCE else Confirmation.STOP }
-    val back = { page = if (page == Page.DESKTOP) Page.TERMINAL else Page.HOME }
+    var agentReturn by rememberSaveable { mutableStateOf(Page.HOME) }
+    val agent = { agentReturn = page; page = Page.AGENT }
+    val back = {
+        page = when (page) {
+            Page.DESKTOP -> Page.TERMINAL
+            Page.AGENT -> agentReturn
+            else -> Page.HOME
+        }
+    }
     BackHandler(page != Page.HOME, onBack = back)
     LaunchedEffect(state.phase, state.runId) {
         if (state.phase == Phase.ACTIVE && openRun != state.runId) {
@@ -65,15 +73,17 @@ fun CordiHost(host: HostController) {
             when (page) {
                 Page.HOME -> Home(
                     state, host, { page = Page.DETAILS }, { page = Page.TERMINAL }, stop,
-                    { confirmation = Confirmation.ROOT }
+                    { confirmation = Confirmation.ROOT }, agent
                 )
                 Page.DETAILS -> Details(
                     state, host, back, { confirmation = Confirmation.WIPE }, { confirmation = Confirmation.ROOT }
                 )
-                Page.TERMINAL -> TerminalPanel(state, host, back, { page = Page.DESKTOP }, stop)
+                Page.TERMINAL -> TerminalPanel(state, host, back, { page = Page.DESKTOP }, stop, agent)
+                Page.AGENT -> AgentScreen(host, state, back)
                 Page.DESKTOP -> DesktopPanel(state, host, back)
             }
         }
+        if (confirmation == null) RequestDialogs(state, host, share, consumed) { page = Page.TERMINAL }
         confirmation?.let { action ->
             val (title, description) = when (action) {
                 Confirmation.STOP -> "停止当前会话？" to if (state.backend == Backend.AVF)
@@ -113,7 +123,7 @@ fun CordiHost(host: HostController) {
 @Composable
 private fun Home(
     state: HostState, host: HostController, settings: () -> Unit, terminal: () -> Unit,
-    stop: () -> Unit, allowRoot: () -> Unit
+    stop: () -> Unit, allowRoot: () -> Unit, agent: () -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 680.dp
@@ -149,6 +159,17 @@ private fun Home(
             val checks = @Composable {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Prerequisites(state, host, allowRoot)
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surface)
+                            .clickable(onClick = agent).padding(horizontal = 15.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Mark(Glyph.Link, tint = Mint)
+                        Text("Agent 与目录", Modifier.weight(1f).padding(start = 12.dp), fontSize = 15.sp, color = TextMain)
+                        Text(if (state.bridgeEnabled) "已连接" else "CLI · MCP", color = if (state.bridgeEnabled) Mint else Muted,
+                            fontSize = 13.sp, modifier = Modifier.padding(end = 6.dp))
+                        Mark(Glyph.Next, Modifier.size(17.dp), Muted)
+                    }
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = settings)
                             .padding(horizontal = 5.dp, vertical = 12.dp),
@@ -238,8 +259,7 @@ private fun RuntimeCard(state: HostState, host: HostController, terminal: () -> 
             Spacer(Modifier.height(32.dp))
             Text(
                 when {
-                    guest && state.disk == true -> "独立内核  ·  ${state.memory} MiB 内存  ·  已有磁盘"
-                    guest -> "独立内核  ·  ${state.memory} MiB 内存  ·  按需桌面"
+                    guest -> "独立内核  ·  ${state.memory} MiB 内存  ·  ${state.diskGiB} GiB 磁盘"
                     backend == null -> "优先使用设备的虚拟化能力"
                     else -> "共享 Android 内核  ·  应用权限运行"
                 }, color = Color(0xFFC3D6D3), fontSize = 13.sp, lineHeight = 20.sp
@@ -375,44 +395,8 @@ private fun Details(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            Section("Debian 虚拟机") {
-                Text("内存分配", color = TextMain, fontWeight = FontWeight.Medium)
-                Choice(
-                    RuntimePolicy.memoryChoices, state.memory, {
-                        if (it == 1536) "1.5 G" else "${it / 1024} G"
-                    }, host::memory, enabled = !state.busy,
-                    modifier = Modifier.border(1.dp, Line, RoundedCornerShape(16.dp))
-                )
-                Text("只影响 AVF 虚拟机。运行期间无法更改。", color = Muted, fontSize = 13.sp)
-                HorizontalDivider(color = Line)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("HTTPS 联网", color = TextMain, fontWeight = FontWeight.Medium)
-                        if (state.activeGuest && state.https) Text(
-                            if (state.online) "已连接来宾代理" else "等待来宾代理",
-                            color = if (state.online) Mint else Warm, fontSize = 13.sp
-                        )
-                    }
-                    Switch(state.https, host::https,
-                        Modifier.semantics { contentDescription = "允许 Debian 使用 HTTPS 联网" }, enabled = !state.busy)
-                }
-                Text("通过手机网络访问公网域名的 443 端口。适用于 APT 和支持 HTTPS_PROXY 的软件。启动前可更改。",
-                    color = Muted, fontSize = 14.sp, lineHeight = 22.sp)
-                HorizontalDivider(color = Line)
-                Text("系统磁盘  ·  4 GiB", color = TextMain, fontWeight = FontWeight.Medium)
-                Text(
-                    "磁盘按需占用空间，存放于 /data/local/tmp，具有同等调试权限的工具也能访问。卸载应用不会自动清理，卸载前请先删除磁盘。",
-                    color = Muted, fontSize = 14.sp, lineHeight = 22.sp
-                )
-                if (state.disk == true) {
-                    TextButton(wipe, enabled = !state.busy && !state.deleting &&
-                            state.probe.capability != Capability.CHECKING) {
-                        Mark(Glyph.Trash, tint = if (state.busy) Muted else Alert)
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (state.deleting) "正在删除" else "删除虚拟磁盘", color = if (state.busy) Muted else Alert)
-                    }
-                } else Text(if (state.disk == false) "尚未创建磁盘" else "授权后检查磁盘", color = Muted)
-            }
+            VmResources(state, host::memory, host::diskSize, host::cpu, host::networkMode, wipe)
+            PreviewSection(state, host::addPreview, host::removePreview)
             Prerequisites(state, host, allowRoot)
             NotificationPreferences()
             Section("兼容终端") {
@@ -440,7 +424,7 @@ private fun Details(
                     }, fontFamily = FontFamily.Monospace, color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
                 }
             }
-            Text("CordiHost  0.1.0", fontSize = 13.sp, color = Muted, modifier = Modifier.padding(bottom = 24.dp))
+            Text("CordiHost  0.2.0", fontSize = 13.sp, color = Muted, modifier = Modifier.padding(bottom = 24.dp))
         }
     }
 }
@@ -465,7 +449,7 @@ private fun NotificationPreferences() {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Indicator(if (allowed) "已开启" else "未开启", if (allowed) Mint else Muted, Modifier.weight(1f))
             TextButton({
-                if (canRequest && Build.VERSION.SDK_INT >= 33) {
+                if (canRequest) {
                     request.launch(Manifest.permission.POST_NOTIFICATIONS)
                 } else {
                     val settings = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)

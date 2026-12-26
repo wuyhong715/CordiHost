@@ -39,12 +39,12 @@ data class GuestImage(val params: String, val kernelVersion: String, val files: 
         }
     }
 
-    fun config(directory: String, memoryMiB: Int): String {
+    fun config(directory: String, memoryMiB: Int, internet: Boolean = false): String {
         require(memoryMiB in RuntimePolicy.memoryChoices)
         return JSONObject()
             .put("kernel", "$directory/kernel")
             .put("initrd", "$directory/initrd")
-            .put("params", params)
+            .put("params", if (internet) "$params cordihost.public=1" else params)
             .put("disks", JSONArray().put(JSONObject().put("image", "$directory/root.img").put("writable", true)))
             .put("memory_mib", memoryMiB)
             .put("protected", false)

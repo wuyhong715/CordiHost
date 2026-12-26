@@ -5,6 +5,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PolicyTest {
+    @Test fun existingInstallsKeepTheirNetworkChoiceAndNewInstallsGetInternet() {
+        assertEquals(NetworkMode.INTERNET, RuntimePolicy.networkMode(null, false, false))
+        assertEquals(NetworkMode.OFFLINE, RuntimePolicy.networkMode(null, true, false))
+        assertEquals(NetworkMode.HTTPS, RuntimePolicy.networkMode(null, true, true))
+        for (choice in NetworkMode.entries) {
+            assertEquals(choice, RuntimePolicy.networkMode(choice.name, true, true))
+        }
+    }
+
+    @Test fun diskSizeUsesLongOffsetsAndOnlyTheSupportedSet() {
+        assertEquals(16L shl 30, RuntimePolicy.diskBytes(HostState().diskGiB))
+        assertEquals(1L shl 40, RuntimePolicy.diskBytes(1024))
+        for (gib in listOf(-4, 0, 1, 1000, 2048)) {
+            assertThrows(IllegalArgumentException::class.java) { RuntimePolicy.diskBytes(gib) }
+        }
+    }
+
+    @Test fun noAgentOrPortOnUnreadyOrOldGuests() {
+        val older = HostState(phase = Phase.ACTIVE, backend = Backend.AVF)
+        assertFalse(older.bridgeAvailable)
+        assertFalse(older.previewAvailable)
+        val active = older.copy(guestCapabilities = setOf("agent-v1", "preview-v1"))
+        assertTrue(active.bridgeAvailable)
+        assertTrue(active.previewAvailable)
+        assertFalse(active.copy(phase = Phase.STOPPING).bridgeAvailable)
+        assertFalse(active.copy(phase = Phase.IDLE).previewAvailable)
+        assertTrue(older.copy(backend = Backend.NATIVE).bridgeAvailable)
+    }
+
     @Test fun requestOnlyInForegroundAndOnce() {
         for (access in Access.entries) {
             assertEquals(access == Access.NEEDS_CONSENT, RuntimePolicy.shouldRequest(access, true, false))

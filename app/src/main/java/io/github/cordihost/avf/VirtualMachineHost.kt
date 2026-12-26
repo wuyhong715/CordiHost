@@ -69,12 +69,14 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
     }
 
     @Synchronized
-    override fun start(instance: String, memoryMiB: Int, console: ParcelFileDescriptor) {
+    override fun start(instance: String, memoryMiB: Int, diskGiB: Int, matchHost: Boolean,
+                       internet: Boolean, console: ParcelFileDescriptor) {
         try {
             enforceCaller()
             require(memoryMiB in RuntimePolicy.memoryChoices)
+            require(diskGiB in RuntimePolicy.diskChoices)
             check(active == null) { "已有虚拟机正在运行" }
-            val run = GuestRun(GuestStore(context, instance), memoryMiB, console)
+            val run = GuestRun(GuestStore(context, instance), memoryMiB, diskGiB, matchHost, internet, console)
             active = run
             thread(name = "avf-owner") {
                 try {
@@ -97,9 +99,9 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
     }
 
     @Synchronized
-    override fun hasDisk(instance: String): Boolean {
+    override fun diskCapacity(instance: String): Int {
         enforceCaller()
-        return GuestStore(context, instance).hasDisk()
+        return GuestStore(context, instance).diskCapacity()
     }
 
     @Synchronized
@@ -121,6 +123,9 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
     private class GuestRun(
         val store: GuestStore,
         val memoryMiB: Int,
+        val diskGiB: Int,
+        val matchHost: Boolean,
+        val internet: Boolean,
         val console: ParcelFileDescriptor
     ) {
         private val cancelled = AtomicBoolean(false)
@@ -148,10 +153,11 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
             }
             writer.use {
                 try {
-                    val config = store.prepare(memoryMiB) { status("PREP", it) }
+                    val config = store.prepare(memoryMiB, diskGiB, internet) { status("PREP", it) }
                     status("BOOT", "CordiHost")
                     val process = ProcessBuilder(
-                        VM, "run", "--name", "CordiHost", "--cpu-topology", "match_host", config.path
+                        VM, "run", "--name", "CordiHost", "--cpu-topology",
+                        if (matchHost) "match_host" else "one_cpu", config.path
                     ).redirectErrorStream(true).start()
                     child = process
                     if (cancelled.get()) {

@@ -13,7 +13,9 @@ import java.nio.ByteBuffer
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
-import java.util.concurrent.atomic.AtomicReference
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -22,48 +24,73 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 
-internal data class SharedFile(val name: String, val bytes: Long) {
+internal data class SharedFile(val name: String, val bytes: Long, val directory: Boolean = false) {
     init {
         checkName(name)
-        require(bytes in 0..MAX_BYTES) { "仅支持 32 MiB 以内的文件" }
+        require(bytes >= 0 && (!directory || bytes == 0L)) { "文件长度异常" }
     }
 
     companion object {
-        const val MAX_BYTES = 32L * 1024 * 1024
-        const val MAX_ITEMS = 32
-        const val TEMP_PREFIX = ".cordi-incoming-"
+        const val PAGE = 64
+        const val LEGACY_LIMIT = 32L * 1024 * 1024
         private val invalid = Regex("""[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}/\\]""")
 
         fun checkName(name: String) {
-            require(name.isNotBlank() && name != "." && name != ".." && !name.startsWith(TEMP_PREFIX) &&
-                !invalid.containsMatchIn(name) && name.toByteArray().size <= 160) { "文件名无效或过长" }
+            require(name.isNotBlank() && name != "." && name != ".." && !name.startsWith(".cordi-incoming-") &&
+                !invalid.containsMatchIn(name) && name.toByteArray().size <= 255) { "文件名无效或过长" }
+        }
+
+        fun path(value: String, root: Boolean = false): List<String> {
+            if (root && value.isEmpty()) return emptyList()
+            require(value.isNotEmpty() && value.toByteArray().size <= 3072) { "路径无效或过长" }
+            val parts = value.split('/')
+            require(parts.size <= 64) { "目录层级过深" }
+            parts.forEach(::checkName)
+            return parts
+        }
+
+        fun join(parent: String, name: String): String {
+            checkName(name)
+            return (if (parent.isEmpty()) name else "$parent/$name").also { path(it) }
         }
     }
 }
 
-/** No absolute path, URI or Android file descriptor crosses the console. */
+/** All paths are relative to Share. Neither a document URI nor an Android
+ * descriptor crosses the console. A page is bounded even for large folders. */
 internal interface WorkspaceFiles {
-    suspend fun list(): List<SharedFile>
+    val modern: Boolean get() = true
+    suspend fun list(folder: String = "", after: String = ""): List<SharedFile>
+    suspend fun mkdir(path: String)
     suspend fun put(name: String, input: InputStream, progress: (Long) -> Unit)
-    suspend fun get(file: SharedFile, output: OutputStream, progress: (Long) -> Unit)
+    suspend fun get(file: SharedFile, output: OutputStream, folder: String = "", progress: (Long) -> Unit)
+
+    suspend fun find(path: String): SharedFile {
+        val parts = SharedFile.path(path)
+        val parent = path.substringBeforeLast('/', "")
+        var after = ""
+        do {
+            val page = list(parent, after)
+            page.find { it.name == parts.last() }?.let { return it }
+            if (page.size < SharedFile.PAGE || page.last().name == after) break
+            after = page.last().name
+        } while (true)
+        error("共享目录中未找到文件")
+    }
 }
 
-private suspend fun stream(
-    input: InputStream,
-    blockSize: Int,
-    progress: (Long) -> Unit,
-    write: suspend (ByteArray, Int) -> Unit
+internal suspend fun copyStream(
+    input: InputStream, output: OutputStream, progress: (Long) -> Unit = {}
 ): Long {
-    val data = ByteArray(blockSize)
+    val buffer = ByteArray(ConsoleCodec.BULK)
     var total = 0L
     while (true) {
         currentCoroutineContext().ensureActive()
-        val n = input.read(data)
+        val n = input.read(buffer)
         if (n < 0) return total
-        check(n > 0) { "无法读取文件" }
+        check(n > 0) { "文件读取中断" }
+        output.write(buffer, 0, n)
         total += n
-        check(total <= SharedFile.MAX_BYTES) { "文件超过 32 MiB" }
-        write(data, n)
         progress(total)
     }
 }
@@ -71,56 +98,61 @@ private suspend fun stream(
 internal class LocalFiles(home: File) : WorkspaceFiles {
     private val directory = File(home, "Share").apply { mkdir() }
 
-    private fun checkDirectory() {
-        val stat = Os.lstat(directory.path)
+    private fun checkDirectory(file: File) {
+        val stat = Os.lstat(file.path)
         check(OsConstants.S_ISDIR(stat.st_mode) && stat.st_uid == Process.myUid()) { "共享目录不可用" }
     }
 
-    private fun allowed(info: StructStat) = OsConstants.S_ISREG(info.st_mode) &&
-        info.st_uid == Process.myUid() && info.st_nlink == 1L && info.st_size in 0..SharedFile.MAX_BYTES
-
-    override suspend fun list(): List<SharedFile> {
-        checkDirectory()
-        return requireNotNull(directory.listFiles()) { "无法读取共享目录" }.mapNotNull { path ->
-            runCatching {
-                val info = Os.lstat(path.path)
-                if (allowed(info)) path.lastModified() to SharedFile(path.name, info.st_size) else null
-            }.getOrNull()
-        }.sortedByDescending { it.first }.take(SharedFile.MAX_ITEMS).map { it.second }
-    }
-
-    override suspend fun put(name: String, input: InputStream, progress: (Long) -> Unit) {
-        SharedFile.checkName(name)
-        checkDirectory()
-        val dest = File(directory, name)
-        check(!dest.exists()) { "存在同名文件，请先重命名" }
-        val temporary = File.createTempFile(SharedFile.TEMP_PREFIX, ".part", directory)
-        try {
-            temporary.outputStream().use { output ->
-                stream(input, 65536, progress) { block, count -> output.write(block, 0, count) }
-                output.fd.sync()
-            }
-            currentCoroutineContext().ensureActive()
-            checkDirectory()
-            publish(temporary, dest)
-        } catch (_: FileAlreadyExistsException) {
-            error("存在同名文件，请先重命名")
-        } finally {
-            temporary.delete()
+    private fun folder(path: String): File {
+        var current = directory
+        checkDirectory(current)
+        for (part in SharedFile.path(path, root = true)) {
+            current = File(current, part)
+            checkDirectory(current)
         }
+        return current
     }
 
-    // Android disallows hard links in the app sandbox. CREATE_NEW is exclusive
-    // even if a terminal process created this destination during the import.
-    private suspend fun publish(temporary: File, dest: File) {
+    private fun target(path: String): File {
+        SharedFile.path(path)
+        return File(folder(path.substringBeforeLast('/', "")), path.substringAfterLast('/'))
+    }
+
+    private fun allowed(info: StructStat) = OsConstants.S_ISREG(info.st_mode) &&
+        info.st_uid == Process.myUid() && info.st_nlink == 1L && info.st_size >= 0
+
+    override suspend fun list(folder: String, after: String): List<SharedFile> {
+        val parent = folder(folder)
+        val paths = checkNotNull(parent.list()) { "无法读取共享目录" }
+        return paths.asSequence().filter { it > after }.sorted().mapNotNull { name ->
+            runCatching {
+                val info = Os.lstat(File(parent, name).path)
+                when {
+                    allowed(info) -> SharedFile(name, info.st_size)
+                    OsConstants.S_ISDIR(info.st_mode) && info.st_uid == Process.myUid() -> SharedFile(name, 0, true)
+                    else -> null
+                }
+            }.getOrNull()
+        }.take(SharedFile.PAGE).toList()
+    }
+
+    override suspend fun mkdir(path: String) {
+        check(target(path).mkdir()) { "无法创建目录，可能已存在同名文件" }
+    }
+
+    // Exclusive create avoids a second full copy and never overwrites a
+    // competing file. Only remove our own partial inode on failure.
+    override suspend fun put(name: String, input: InputStream, progress: (Long) -> Unit) {
+        val dest = target(name)
         var created: StructStat? = null
         try {
             Files.newOutputStream(dest.toPath(), StandardOpenOption.WRITE, StandardOpenOption.CREATE_NEW).use { out ->
                 created = Os.lstat(dest.path)
-                temporary.inputStream().use { input ->
-                    stream(input, 65536, {}) { block, n -> out.write(block, 0, n) }
-                }
+                copyStream(input, out, progress)
+                currentCoroutineContext().ensureActive()
             }
+        } catch (_: FileAlreadyExistsException) {
+            error("存在同名文件，请先重命名")
         } catch (error: Exception) {
             created?.let { original ->
                 runCatching {
@@ -134,16 +166,15 @@ internal class LocalFiles(home: File) : WorkspaceFiles {
         }
     }
 
-    override suspend fun get(file: SharedFile, output: OutputStream, progress: (Long) -> Unit) {
-        checkDirectory()
+    override suspend fun get(file: SharedFile, output: OutputStream, folder: String, progress: (Long) -> Unit) {
+        require(!file.directory)
+        val source = target(SharedFile.join(folder, file.name))
         val flags = OsConstants.O_RDONLY or OsConstants.O_CLOEXEC or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK
-        val fd = Os.open(File(directory, file.name).path, flags, 0)
+        val fd = Os.open(source.path, flags, 0)
         try {
             val info = Os.fstat(fd)
             check(allowed(info) && info.st_size == file.bytes) { "文件已更改，请刷新" }
-            val size = FileInputStream(fd).use { input ->
-                stream(input, 65536, progress) { block, count -> output.write(block, 0, count) }
-            }
+            val size = FileInputStream(fd).use { input -> copyStream(input, output, progress) }
             check(size == file.bytes) { "文件已更改，请重试" }
         } finally {
             Os.close(fd)
@@ -151,76 +182,132 @@ internal class LocalFiles(home: File) : WorkspaceFiles {
     }
 }
 
-internal class GuestFiles(private val send: (ByteArray) -> Boolean) : WorkspaceFiles {
+internal class GuestFiles(override val modern: Boolean, private val send: (ByteArray) -> Boolean) : WorkspaceFiles {
     private class Request(val id: Int, val result: CompletableDeferred<Packet> = CompletableDeferred())
-    private val pending = AtomicReference<Request?>()
+    private val pending = ConcurrentHashMap<Int, Request>()
+    private val closed = AtomicBoolean()
     private val sequential = Mutex()
     private var counter = 0
 
     fun receive(packet: Packet) {
-        val request = pending.get() ?: return
-        if (packet.body.size < 4 || ByteBuffer.wrap(packet.body).int != request.id) return
-        request.result.complete(packet)
+        if (packet.body.size !in 4..(ConsoleCodec.BULK + 4)) return
+        pending[ByteBuffer.wrap(packet.body).int]?.result?.complete(packet)
     }
 
     fun close() {
-        pending.getAndSet(null)?.result?.completeExceptionally(IOException("虚拟机已断开"))
+        closed.set(true)
+        pending.values.forEach { it.result.completeExceptionally(IOException("虚拟机已断开")) }
+        pending.clear()
     }
 
-    private suspend fun ask(kind: String, data: ByteArray = byteArrayOf()): ByteArray {
+    private fun request(kind: String, data: ByteArray = byteArrayOf()): Request {
         val request = Request(++counter)
         val payload = ByteBuffer.allocate(4 + data.size).putInt(request.id).put(data).array()
-        check(pending.compareAndSet(null, request))
-        try {
-            check(send(ConsoleCodec.guest(kind, payload))) { "终端繁忙，请重试" }
-            val reply = withTimeoutOrNull(20000) { request.result.await() } ?: error("来宾文件传输超时")
-            val value = reply.body.copyOfRange(4, reply.body.size)
-            if (reply.type == "FERR") error(String(value).take(120))
-            return value
-        } finally {
-            pending.compareAndSet(request, null)
-        }
+        pending[request.id] = request
+        check(!closed.get() && send(ConsoleCodec.guest(kind, payload))) { "终端繁忙或虚拟机已断开" }
+        return request
     }
 
-    private suspend fun transaction(action: suspend () -> Unit) = sequential.withLock {
+    private suspend fun await(request: Request): ByteArray {
+        val reply = withTimeoutOrNull(60000) { request.result.await() } ?: error("来宾文件传输超时")
+        pending.remove(request.id)
+        val value = reply.body.copyOfRange(4, reply.body.size)
+        if (reply.type == "FERR") error(String(value).take(120))
+        return value
+    }
+
+    private suspend fun ask(kind: String, data: ByteArray = byteArrayOf()) = await(request(kind, data))
+
+    private suspend fun <T> transaction(action: suspend () -> T): T = sequential.withLock {
         try {
             action()
         } catch (failure: Exception) {
             send(ConsoleCodec.guest("FCANCEL", ByteArray(4)))
             throw failure
+        } finally {
+            pending.clear()
         }
     }
 
-    override suspend fun list(): List<SharedFile> = sequential.withLock {
-        val entries = JSONArray(String(ask("FLIST")))
-        require(entries.length() <= SharedFile.MAX_ITEMS)
+    override suspend fun list(folder: String, after: String): List<SharedFile> = transaction {
+        SharedFile.path(folder, root = true)
+        if (after.isNotEmpty()) SharedFile.checkName(after)
+        val entries = if (modern) {
+            JSONArray(String(ask("FPAGE", JSONArray().put(folder).put(after).toString().toByteArray())))
+        } else {
+            require(folder.isEmpty() && after.isEmpty())
+            JSONArray(String(ask("FLIST")))
+        }
+        require(entries.length() <= SharedFile.PAGE)
         List(entries.length()) {
             val entry = entries.getJSONArray(it)
-            SharedFile(entry.getString(0), entry.getLong(1))
+            val size = entry.getLong(1)
+            SharedFile(entry.getString(0), if (size == -1L) 0 else size, size == -1L)
         }
+    }
+
+    override suspend fun mkdir(path: String) = transaction {
+        check(modern) { "旧版来宾没有目录接口" }
+        SharedFile.path(path)
+        ask("FMKDIR", path.toByteArray())
+        Unit
     }
 
     override suspend fun put(name: String, input: InputStream, progress: (Long) -> Unit) = transaction {
-        SharedFile.checkName(name)
+        SharedFile.path(name)
         ask("FPUT", name.toByteArray())
-        stream(input, ConsoleCodec.MAX_CHUNK - 4, progress) { block, count ->
-            ask("FWRITE", if (block.size == count) block else block.copyOf(count))
+        val digest = MessageDigest.getInstance("SHA-256")
+        val block = ByteArray(if (modern) ConsoleCodec.BULK else ConsoleCodec.MAX_CHUNK - 4)
+        val outstanding = ArrayDeque<Pair<Request, Int>>()
+        var completed = 0L
+        var eof = false
+        while (!eof || outstanding.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            while (!eof && outstanding.size < (if (modern) 4 else 1)) {
+                val n = input.read(block)
+                if (n < 0) {
+                    eof = true
+                    break
+                }
+                check(n > 0)
+                if (!modern) check(completed + n <= SharedFile.LEGACY_LIMIT) { "旧版来宾限制为 32 MiB" }
+                digest.update(block, 0, n)
+                outstanding.addLast(request("FWRITE", if (n == block.size) block else block.copyOf(n)) to n)
+            }
+            if (outstanding.isNotEmpty()) {
+                val (ack, n) = outstanding.removeFirst()
+                await(ack)
+                completed += n
+                progress(completed)
+            }
         }
         currentCoroutineContext().ensureActive()
-        ask("FSAVE")
+        ask("FSAVE", if (modern) digest.digest() else byteArrayOf())
+        Unit
     }
 
-    override suspend fun get(file: SharedFile, output: OutputStream, progress: (Long) -> Unit) = transaction {
-        ask("FGET", file.name.toByteArray())
+    override suspend fun get(file: SharedFile, output: OutputStream, folder: String, progress: (Long) -> Unit) = transaction {
+        require(!file.directory)
+        ask("FGET", SharedFile.join(folder, file.name).toByteArray())
         var count = 0L
-        while (true) {
-            val block = ask("FNEXT")
-            if (block.isEmpty()) break
+        val digest = MessageDigest.getInstance("SHA-256")
+        val outstanding = ArrayDeque<Request>()
+        while (count < file.bytes) {
+            currentCoroutineContext().ensureActive()
+            if (modern) {
+                while (outstanding.size < 4 && file.bytes - count > outstanding.size.toLong() * ConsoleCodec.BULK) {
+                    outstanding.addLast(request("FREAD"))
+                }
+            } else outstanding.addLast(request("FNEXT"))
+            val block = await(outstanding.removeFirst())
+            check(block.isNotEmpty() && block.size <= file.bytes - count) { "文件已更改，请刷新" }
             count += block.size
-            check(count <= file.bytes) { "文件已更改，请刷新" }
+            digest.update(block)
             output.write(block)
             progress(count)
         }
-        check(count == file.bytes) { "文件已更改，请刷新" }
+        if (modern) {
+            check(digest.digest().contentEquals(ask("FHASH"))) { "传输校验失败" }
+        } else check(ask("FNEXT").isEmpty()) { "文件已更改，请刷新" }
     }
 }

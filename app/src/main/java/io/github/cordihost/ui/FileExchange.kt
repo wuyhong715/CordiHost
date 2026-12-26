@@ -27,7 +27,7 @@ import io.github.cordihost.host.DocumentExchange
 import io.github.cordihost.terminal.SharedFile
 
 @Composable
-internal fun FileAction(exchange: DocumentExchange, run: Long) {
+internal fun FileAction(exchange: DocumentExchange, run: Long, modern: Boolean) {
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     val data by exchange.state.collectAsStateWithLifecycle()
@@ -35,19 +35,27 @@ internal fun FileAction(exchange: DocumentExchange, run: Long) {
     var pickerRun by rememberSaveable { mutableLongStateOf(-1L) }
     var exportName by rememberSaveable { mutableStateOf("") }
     var exportSize by rememberSaveable { mutableLongStateOf(0) }
+    var exportFolder by rememberSaveable { mutableStateOf("") }
 
-    val source = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null && run == pickerRun) exchange.importDocument(run, uri)
+    val source = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty() && run == pickerRun) exchange.importDocuments(run, uris)
         pickerRun = -1L
     }
     val destination = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
         if (uri != null && run == pickerRun && exportName.isNotEmpty()) {
-            exchange.exportDocument(run, SharedFile(exportName, exportSize), uri)
+            exchange.exportDocument(run, SharedFile(exportName, exportSize), exportFolder, uri)
         }
         exportName = ""
         pickerRun = -1L
+    }
+    LaunchedEffect(data.show) {
+        if (data.show) {
+            keyboard?.hide()
+            open = true
+            exchange.shown()
+        }
     }
     fun launchPicker(action: () -> Unit) {
         pickerRun = run
@@ -73,11 +81,12 @@ internal fun FileAction(exchange: DocumentExchange, run: Long) {
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Mark(Glyph.Folder, tint = Mint)
-                    Text("~/Share", Modifier.weight(1f).padding(start = 9.dp),
+                    Text("~/Share" + if (data.folder.isEmpty()) "" else "/" + data.folder,
+                        Modifier.weight(1f).padding(start = 9.dp), maxLines = 3, overflow = TextOverflow.Ellipsis,
                         color = TextMain, fontFamily = FontFamily.Monospace)
                     if (idle) IconAction(Glyph.Refresh, "刷新文件", { exchange.refresh(run) })
                 }
-                Text("导入文件会保留原名。将要导出的文件放在此目录，再点选下方文件保存到手机。",
+                Text("可多选导入到当前目录。点击文件保存到手机，点击文件夹进入下一级。",
                     color = Muted, fontSize = 14.sp, lineHeight = 21.sp)
                 Button(
                     onClick = { launchPicker { source.launch(arrayOf("*/*")) } },
@@ -87,31 +96,49 @@ internal fun FileAction(exchange: DocumentExchange, run: Long) {
                     Text("从手机导入")
                 }
                 data.working?.let { title ->
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text("$title · ${Formatter.formatShortFileSize(context, data.bytes)}", color = Mint)
+                    val size = data.total ?: 0
+                    if (size > 0) LinearProgressIndicator(progress = { (data.bytes.toFloat() / size).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth())
+                    else LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("$title · ${Formatter.formatShortFileSize(context, data.bytes)}" +
+                        if (size > 0) " / " + Formatter.formatShortFileSize(context, size) else "", color = Mint)
                 }
                 data.message?.let { Text(it, color = if (data.failed) Alert else Mint, fontSize = 14.sp) }
                 HorizontalDivider(color = Line)
-                Text("最近 32 个文件 · 每个最多 32 MiB", color = Muted, fontSize = 13.sp)
+                if (modern) {
+                    if (data.folder.isNotEmpty()) TextButton({
+                        exchange.refresh(run, data.folder.substringBeforeLast('/', ""))
+                    }, enabled = idle) { Text("返回上一级") }
+                    if (data.cursor.isNotEmpty()) TextButton({ exchange.refresh(run) }, enabled = idle) { Text("回到第一页") }
+                } else Text("旧版来宾 · 最近 32 个文件 · 每个最多 32 MiB", color = Muted, fontSize = 13.sp)
                 if (idle && data.items.isEmpty() && !data.failed) {
                     Text("目录中还没有可导出的文件", color = Muted, fontSize = 14.sp)
                 }
                 for (file in data.items) {
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Ink)
-                            .clickable(enabled = idle, onClickLabel = "保存到手机") {
+                            .clickable(enabled = idle, onClickLabel = if (file.directory) "打开目录" else "保存到手机") {
+                                if (file.directory) {
+                                    exchange.refresh(run, SharedFile.join(data.folder, file.name))
+                                    return@clickable
+                                }
                                 exportName = file.name
                                 exportSize = file.bytes
+                                exportFolder = data.folder
                                 launchPicker { destination.launch(file.name) }
                             }.padding(12.dp), verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(file.name, maxLines = 2, color = TextMain, overflow = TextOverflow.Ellipsis)
-                            Text(Formatter.formatShortFileSize(context, file.bytes), fontSize = 12.sp, color = Muted)
+                            Text(if (file.directory) "文件夹" else Formatter.formatShortFileSize(context, file.bytes),
+                                fontSize = 12.sp, color = Muted)
                         }
-                        Mark(Glyph.Download, Modifier.padding(start = 10.dp), tint = Mint)
+                        Mark(if (file.directory) Glyph.Folder else Glyph.Download, Modifier.padding(start = 10.dp), tint = Mint)
                     }
                 }
+                if (data.items.size == SharedFile.PAGE) TextButton({
+                    exchange.refresh(run, data.folder, data.items.last().name)
+                }, enabled = idle) { Text("下一页") }
             }
         },
         confirmButton = { TextButton({ open = false }) { Text("关闭") } },

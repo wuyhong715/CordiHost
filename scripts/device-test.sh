@@ -4,7 +4,7 @@ mkdir -p evidence
 capture() {
     adb logcat -b crash -d > evidence/crashes.txt || true
     adb exec-out screencap -p > evidence/last-screen.png || true
-    for file in home terminal linux linux-decoded android-desktop exchange; do
+    for file in home terminal linux linux-decoded android-desktop exchange agent consent preview; do
         if adb shell run-as io.github.cordihost test -s "files/$file.png"; then
             adb exec-out run-as io.github.cordihost cat "files/$file.png" > "evidence/$file.png"
         fi

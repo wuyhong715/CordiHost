@@ -1,144 +1,349 @@
 package io.github.cordihost.terminal
 
+import android.net.DnsResolver
+import android.os.Build
+import android.os.CancellationSignal
+import androidx.annotation.RequiresApi
+import io.github.cordihost.host.NetworkMode
+import io.github.cordihost.host.PreviewPort
 import java.io.Closeable
+import java.io.IOException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
-import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.concurrent.thread
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 
-/** DNS names only. Validate every resolved address and connect to that exact address. */
-internal object PublicHttps {
-    private val label = Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
-
-    fun domain(name: String): Boolean {
-        if (name.length !in 4..253) return false
-        val labels = name.split('.')
-        return labels.size >= 2 && labels.all { it.matches(label) } &&
-            labels.last().any(Char::isLetter) &&
-            labels.last().lowercase() !in setOf("localhost", "local", "internal", "lan", "home", "onion", "arpa")
-    }
-
-    fun permitted(ip: InetAddress): Boolean {
-        if (ip.isAnyLocalAddress || ip.isLoopbackAddress || ip.isLinkLocalAddress ||
-            ip.isSiteLocalAddress || ip.isMulticastAddress) return false
-        val parts = ip.address.map { it.toInt() and 255 }
-        val (a, b, c) = parts
-        return when (parts.size) {
-            4 -> a in 1..223 && a != 127 && a != 10 &&
-                !(a == 100 && b in 64..127) && !(a == 169 && b == 254) &&
-                !(a == 172 && b in 16..31) && !(a == 192 && (b == 168 || b == 0 || b == 88 && c == 99)) &&
-                !(a == 198 && (b in 18..19 || b == 51 && c == 100)) && !(a == 203 && b == 0 && c == 113)
-            16 -> a in 32..63 && !(a == 32 && (b == 2 || b == 1 && (c == 0 || c == 13 && parts[3] == 184)))
-            else -> false
-        }
-    }
-}
-
-/**
- * Session-scoped transport for a loopback-only guest HTTPS proxy. Runs as the
- * ordinary Android app, never as the Shizuku service. No host listening socket,
- * HTTP parsing, certificate substitution, data logging or credentials.
- */
-internal class GuestNetwork(private val send: (ByteArray) -> Boolean) : Closeable {
-    private val closed = AtomicBoolean(false)
+/** Scoped to one VM. The sockets belong to the app UID, never the Shizuku
+ * service. The guest cannot select a listening interface or create a forward. */
+internal class GuestNetwork(
+    private val mode: NetworkMode = NetworkMode.HTTPS,
+    private val modern: Boolean = false,
+    parent: Job? = null,
+    private val send: (ByteArray) -> Boolean
+) : Closeable {
+    private val lifetime = SupervisorJob(parent)
+    private val scope = CoroutineScope(lifetime + Dispatchers.IO)
+    private val closed = AtomicBoolean()
     private val streams = ConcurrentHashMap<Int, Stream>()
+    private val listeners = ConcurrentHashMap<Int, ServerSocket>()
+    private val sequence = AtomicInteger()
+    private val datagrams = ConcurrentHashMap<Pair<Int, NetworkAddress>, Association>()
+    private val dnsSlots = Semaphore(24)
+    private val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
 
     fun receive(packet: Packet) {
-        if (closed.get() || packet.body.size !in 4..4096) return
-        val id = ByteBuffer.wrap(packet.body).int
-        if (id < 1) return
+        val body = packet.body
+        if (closed.get() || body.size !in 4..(ConsoleCodec.BULK + 24)) return
+        val id = ByteBuffer.wrap(body).int
+        if (id == 0) return
         when (packet.type) {
-            "NETOPEN" -> {
-                val name = String(packet.body, 4, packet.body.size - 4, Charsets.US_ASCII)
-                if (streams.containsKey(id)) return
-                if (!PublicHttps.domain(name) || streams.size >= 8) {
+            "NETOPEN", "TCPOPEN" -> {
+                if (id < 0 || streams.containsKey(id)) return
+                val dest: NetworkAddress?
+                val domain: String?
+                if (packet.type == "NETOPEN") {
+                    domain = if (body.size <= 257) String(body, 4, body.size - 4, Charsets.US_ASCII) else ""
+                    dest = null
+                    if (mode == NetworkMode.OFFLINE || !PublicHttps.domain(domain)) {
+                        write("NETDONE", id)
+                        return
+                    }
+                } else {
+                    domain = null
+                    val parsed = NetworkAddress.parse(body)
+                    if (mode != NetworkMode.INTERNET || parsed == null || !parsed.first.public ||
+                        parsed.second != body.size) {
+                        write("NETDONE", id)
+                        return
+                    }
+                    dest = parsed.first
+                }
+                if (streams.size >= MAX_TCP) {
                     write("NETDONE", id)
                     return
                 }
-                val stream = Stream(id)
-                streams[id] = stream
-                thread(name = "guest-https-$id", isDaemon = true) { stream.run(name) }
+                open(Stream(id, Socket()), dest, domain)
             }
-            "NETDONE" -> streams[id]?.close()
-            "NETTX" -> streams[id]?.offer(packet.body)
-            "NETACK" -> streams[id]?.acknowledge()
+            "UDPTX" -> if (id > 0 && mode == NetworkMode.INTERNET) udp(id, body)
+            "NETDONE" -> {
+                streams[id]?.finished()
+                if (id > 0) datagrams.forEach { (key, flow) -> if (key.first == id) flow.close() }
+            }
+            "NETOK" -> if (id < 0) streams[id]?.accepted?.complete(true)
+            "NETTX" -> if (body.size in 5..16388) streams[id]?.offer(body)
+            "NETFIN" -> streams[id]?.offer(byteArrayOf())
+            "NETACK" -> streams[id]?.credit?.trySend(Unit)
         }
     }
 
-    private fun write(kind: String, id: Int, data: ByteArray = byteArrayOf(), n: Int = data.size): Boolean {
-        val bytes = ByteBuffer.allocate(n + 4).putInt(id).put(data, 0, n).array()
-        return !closed.get() && send(ConsoleCodec.guest(kind, bytes))
-    }
-
-    override fun close() {
-        closed.set(true)
-        streams.values.toList().forEach(Stream::close)
-    }
-
-    private inner class Stream(private val id: Int) : Closeable {
-        private val credit = Semaphore(4)
-        private val waiting = ArrayBlockingQueue<ByteArray>(5)
-        private val done = AtomicBoolean(false)
-        private val socket = Socket()
-
-        fun offer(bytes: ByteArray) {
-            if (bytes.size <= 4 || !waiting.offer(bytes)) close()
+    private fun open(stream: Stream, target: NetworkAddress?, domain: String?) {
+        if (streams.putIfAbsent(stream.id, stream) != null || closed.get()) {
+            stream.close()
+            return
         }
-
-        fun acknowledge() {
-            if (credit.availablePermits() < 4) credit.release()
-        }
-
-        fun run(name: String) {
+        scope.launch(tcpReaders) {
             try {
-                val addresses = InetAddress.getAllByName(name).filter(PublicHttps::permitted)
-                val ip = addresses.firstOrNull { it.address.size == 4 } ?: addresses.firstOrNull() ?: return
+                stream.run(target, domain)
+            } catch (_: IOException) {
+                // Propagate EOF without leaking a destination or request into the log.
+            } catch (_: SecurityException) {
+                // Android may refuse the underlying route.
+            } finally {
+                stream.close()
+                streams.remove(stream.id, stream)
+                write("NETDONE", stream.id)
+            }
+        }
+    }
+
+    private fun write(kind: String, id: Int, data: ByteArray = byteArrayOf(), count: Int = data.size): Boolean {
+        if (closed.get()) return false
+        val bytes = ByteBuffer.allocate(count + 4).putInt(id).put(data, 0, count).array()
+        return send(ConsoleCodec.guest(kind, bytes))
+    }
+
+    private inner class Stream(val id: Int, val socket: Socket, val preview: PreviewPort? = null) : Closeable {
+        private val done = AtomicBoolean()
+        private val waiting = Channel<ByteArray>(10)
+        val accepted = CompletableDeferred<Boolean>()
+        private val window = if (modern) 8 else 4
+        val credit = Channel<Unit>(window).apply { repeat(window) { trySend(Unit) } }
+
+        fun offer(data: ByteArray) {
+            if (!waiting.trySend(data).isSuccess) close()
+        }
+
+        fun finished() {
+            accepted.complete(false)
+            waiting.close()
+        }
+
+        suspend fun run(target: NetworkAddress?, domain: String?) {
+            if (preview == null) {
+                val address = target ?: run {
+                    val addresses = InetAddress.getAllByName(checkNotNull(domain)).filter(PublicHttps::permitted)
+                    val ip = addresses.firstOrNull { it.address.size == 4 } ?: addresses.firstOrNull() ?: return
+                    NetworkAddress(ip, 443)
+                }
                 if (done.get() || closed.get()) return
-                socket.connect(InetSocketAddress(ip, 443), 12000)
-                socket.soTimeout = 120000
-                socket.tcpNoDelay = true
+                socket.connect(InetSocketAddress(address.ip, address.port), 12000)
                 if (!write("NETOK", id)) return
-                thread(name = "guest-https-out-$id", isDaemon = true) {
+            } else {
+                if (!write("PORTOPEN", id, ByteBuffer.allocate(2).putShort(preview.guest.toShort()).array())) return
+                if (withTimeoutOrNull(12000) { accepted.await() } != true) return
+            }
+            socket.soTimeout = 1800000
+            socket.tcpNoDelay = true
+            coroutineScope {
+                val writer = launch(Dispatchers.IO) {
+                    var halfClosed = false
                     try {
                         val out = socket.getOutputStream()
-                        while (!done.get()) {
-                            val data = waiting.poll(120, TimeUnit.SECONDS) ?: break
-                            if (data.isEmpty()) break
+                        for (data in waiting) {
+                            if (data.isEmpty()) {
+                                socket.shutdownOutput()
+                                halfClosed = true
+                                break
+                            }
                             out.write(data, 4, data.size - 4)
                             if (!write("NETACK", id)) break
                         }
-                    } catch (_: Exception) {
-                        // The guest client sees EOF. Never copy request data to Android logs.
                     } finally {
-                        close()
+                        if (!halfClosed) close()
                     }
                 }
-                val input = socket.getInputStream()
-                val buf = ByteArray(4092)
-                while (!done.get() && credit.tryAcquire(60, TimeUnit.SECONDS)) {
-                    val n = input.read(buf)
-                    if (n <= 0 || !write("NETRX", id, buf, n)) break
+                try {
+                    val input = socket.getInputStream()
+                    val block = ByteArray(if (modern) 16384 else 4092)
+                    while (!done.get() && withTimeoutOrNull(120000) {
+                            credit.receiveCatching().getOrNull()
+                        } != null) {
+                        val count = input.read(block)
+                        if (count <= 0) {
+                            if (modern && write("NETFIN", id)) withTimeoutOrNull(30000) { writer.join() }
+                            break
+                        }
+                        if (!write("NETRX", id, block, count)) break
+                    }
+                } finally {
+                    close()
+                    writer.cancel()
                 }
-            } catch (_: Exception) {
-                // DNS, connection failures and timeouts all close just this stream.
-            } finally {
-                close()
-                streams.remove(id, this)
-                write("NETDONE", id)
             }
         }
 
         override fun close() {
             if (!done.compareAndSet(false, true)) return
+            finished()
+            credit.close()
             runCatching { socket.close() }
-            credit.release()
-            waiting.offer(byteArrayOf())
         }
+    }
+
+    /** Caller owns the UI decision. A loopback port is reachable by other
+     * applications on this phone. It is never bound to Wi-Fi or mobile data. */
+    suspend fun preview(rule: PreviewPort) = withContext(Dispatchers.IO) {
+        check(!closed.get() && modern) { "来宾不支持预览" }
+        val server = ServerSocket()
+        try {
+            server.reuseAddress = true
+            server.bind(InetSocketAddress(loopback, rule.phone), 32)
+            check(listeners.putIfAbsent(rule.phone, server) == null && !closed.get()) { "端口已占用" }
+        } catch (failure: Exception) {
+            server.close()
+            throw failure
+        }
+        scope.launch {
+            try {
+                while (isActive && !server.isClosed) {
+                    val socket = server.accept()
+                    if (!socket.inetAddress.isLoopbackAddress || streams.size >= MAX_TCP ||
+                        listeners[rule.phone] !== server) {
+                        socket.close()
+                        continue
+                    }
+                    val id = sequence.decrementAndGet()
+                    open(Stream(id, socket, rule), null, null)
+                }
+            } catch (_: IOException) {
+                // stopPreview and session shutdown both unblock accept().
+            } finally {
+                listeners.remove(rule.phone, server)
+                runCatching { server.close() }
+            }
+        }
+        Unit
+    }
+
+    fun stopPreview(port: Int) {
+        runCatching { listeners.remove(port)?.close() }
+        streams.values.filter { it.preview?.phone == port }.forEach { it.close() }
+    }
+
+    private fun udp(id: Int, bytes: ByteArray) {
+        val (target, offset) = NetworkAddress.parse(bytes) ?: return
+        if (bytes.size - offset !in 1..65507) return
+        if (target.isDns) {
+            if (bytes.size - offset !in 12..4096 || Build.VERSION.SDK_INT < 29 || !dnsSlots.tryAcquire()) return
+            scope.launch {
+                try {
+                    val answer = withTimeoutOrNull(8000) { resolve(bytes.copyOfRange(offset, bytes.size)) }
+                    if (answer != null && answer.size <= 65507 && !closed.get()) {
+                        send(ConsoleCodec.guest("UDPRX", bytes.copyOf(offset) + answer))
+                    }
+                } finally {
+                    dnsSlots.release()
+                }
+            }
+        } else if (target.public) {
+            val key = id to target
+            val flow = datagrams[key] ?: run {
+                if (datagrams.size >= MAX_UDP) return
+                val fresh = Association(key, bytes.copyOf(offset))
+                datagrams[key] = fresh
+                scope.launch(udpReaders) {
+                    try {
+                        fresh.run()
+                    } catch (_: IOException) {
+                        // Datagram timeout or unreachable peer.
+                    } catch (_: SecurityException) {
+                        // The platform declined the route.
+                    } finally {
+                        fresh.close()
+                        datagrams.remove(key, fresh)
+                    }
+                }
+                fresh
+            }
+            flow.queue.trySend(bytes.copyOfRange(offset, bytes.size))
+        }
+    }
+
+    private inner class Association(val key: Pair<Int, NetworkAddress>, val header: ByteArray) : Closeable {
+        val queue = Channel<ByteArray>(24)
+        @Volatile private var socket: DatagramSocket? = null
+        private val stopped = AtomicBoolean()
+
+        suspend fun run() = coroutineScope {
+            val peer = key.second
+            val client = DatagramSocket()
+            socket = client
+            if (stopped.get() || closed.get()) {
+                client.close()
+                return@coroutineScope
+            }
+            client.connect(InetSocketAddress(peer.ip, peer.port))
+            client.soTimeout = 60000
+            val writer = launch(Dispatchers.IO) {
+                try {
+                    for (data in queue) client.send(DatagramPacket(data, data.size))
+                } finally {
+                    client.close()
+                }
+            }
+            try {
+                val buf = ByteArray(65507)
+                while (isActive && !stopped.get()) {
+                    val packet = DatagramPacket(buf, buf.size)
+                    client.receive(packet)
+                    if (!closed.get()) send(ConsoleCodec.guest("UDPRX", header + buf.copyOf(packet.length)))
+                }
+            } finally {
+                close()
+                writer.cancel()
+            }
+        }
+
+        override fun close() {
+            stopped.set(true)
+            queue.close()
+            socket?.close()
+        }
+    }
+
+    @RequiresApi(29)
+    private suspend fun resolve(query: ByteArray): ByteArray? = suspendCancellableCoroutine { reply ->
+        val cancellation = CancellationSignal()
+        reply.invokeOnCancellation { cancellation.cancel() }
+        try {
+            DnsResolver.getInstance().rawQuery(null, query, DnsResolver.FLAG_EMPTY, { it.run() }, cancellation,
+                object : DnsResolver.Callback<ByteArray> {
+                    override fun onAnswer(answer: ByteArray, rcode: Int) {
+                        if (reply.isActive) reply.resume(answer)
+                    }
+                    override fun onError(error: DnsResolver.DnsException) {
+                        if (reply.isActive) reply.resume(null)
+                    }
+                })
+        } catch (_: RuntimeException) {
+            if (reply.isActive) reply.resume(null)
+        }
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        listeners.keys.toList().forEach(::stopPreview)
+        streams.values.toList().forEach(Stream::close)
+        datagrams.values.toList().forEach(Association::close)
+        lifetime.cancel()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private companion object {
+        const val MAX_TCP = 96
+        const val MAX_UDP = 64
+        // Blocking reads cannot consume the pool used by the console writer.
+        val tcpReaders = Dispatchers.IO.limitedParallelism(MAX_TCP)
+        val udpReaders = Dispatchers.IO.limitedParallelism(MAX_UDP)
     }
 }

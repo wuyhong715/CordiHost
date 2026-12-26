@@ -12,10 +12,14 @@ data class Packet(val type: String, val body: ByteArray) {
 object ConsoleCodec {
     private const val MAX_LINE = 2 * 1024 * 1024
     const val MAX_CHUNK = 4096
+    const val BULK = 65536
+    private val bulkOut = setOf("FWRITE", "FPAGE", "AREPLY", "NETRX", "UDPRX")
+    private val bulkIn = setOf("FOK", "ACALL", "NETTX", "UDPTX")
+    private val packetType = Regex("[A-Z]{1,12}")
 
     fun guest(type: String, data: ByteArray = byteArrayOf()): ByteArray {
-        require(data.size <= MAX_CHUNK)
-        require(type.matches(Regex("[A-Z]{1,12}")))
+        require(data.size <= if (type in bulkOut) BULK + 32 else MAX_CHUNK)
+        require(type.matches(packetType))
         return "CH1 $type ${Base64.getEncoder().encodeToString(data)}\n".toByteArray()
     }
 
@@ -70,7 +74,12 @@ object ConsoleCodec {
         val end = line.indexOf(' ', 4)
         if (!line.startsWith("CH1 ") || end !in 5..16) return Packet("LOG", bytes.copyOf(minOf(512, bytes.size)))
         val type = line.substring(4, end)
-        if (type != "JPEG" && line.length > 16384) return Packet("LOG", "已忽略超长消息".toByteArray())
+        val limit = when (type) {
+            "JPEG" -> MAX_LINE
+            in bulkIn -> 90 * 1024
+            else -> 16384
+        }
+        if (line.length > limit) return Packet("LOG", "已忽略超长消息".toByteArray())
         return try {
             Packet(type, Base64.getDecoder().decode(line.substring(end + 1)))
         } catch (_: IllegalArgumentException) {
@@ -80,7 +89,7 @@ object ConsoleCodec {
 }
 
 /** Replay a bounded amount of output after rotation or switching tabs. */
-class TerminalHistory(private val capacity: Int = 256 * 1024) {
+class TerminalHistory(private val capacity: Int = 2 * 1024 * 1024) {
     private val data = ByteArray(capacity)
     private var end = 0L
     private var first = 0L

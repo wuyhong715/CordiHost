@@ -5,6 +5,8 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import io.github.cordihost.avf.IVirtualMachineHost
+import io.github.cordihost.host.HostState
+import io.github.cordihost.host.NetworkMode
 import java.io.Closeable
 import java.io.File
 import java.io.OutputStream
@@ -62,9 +64,8 @@ abstract class Session(val guest: Boolean) : Closeable {
     }
 }
 
-class GuestSession(service: IVirtualMachineHost, instance: String, memoryMiB: Int) : Session(true) {
-    private val exchange = GuestFiles(::send)
-    internal override var files: WorkspaceFiles? = null
+class GuestSession(service: IVirtualMachineHost, instance: String, state: HostState) : Session(true) {
+    internal override var files: GuestFiles? = null
         private set
     private val connection: ParcelFileDescriptor
     private val input: ParcelFileDescriptor.AutoCloseInputStream
@@ -73,7 +74,10 @@ class GuestSession(service: IVirtualMachineHost, instance: String, memoryMiB: In
     init {
         val (local, peer) = ParcelFileDescriptor.createSocketPair()
         try {
-            peer.use { service.start(instance, memoryMiB, it) }
+            peer.use {
+                service.start(instance, state.memory, state.diskGiB, state.matchHost,
+                    state.networkMode == NetworkMode.INTERNET, it)
+            }
             connection = local
             input = ParcelFileDescriptor.AutoCloseInputStream(local)
             output = ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(local.fileDescriptor))
@@ -85,21 +89,27 @@ class GuestSession(service: IVirtualMachineHost, instance: String, memoryMiB: In
 
     override fun receive(consume: (Packet) -> Unit) = ConsoleCodec.read(input) { packet ->
         when (packet.type) {
-            "CAPS" -> if ("share-v1" in packet.text().split(' ')) files = exchange
-            "FOK", "FERR" -> exchange.receive(packet)
+            "CAPS" -> {
+                val caps = packet.text().split(' ')
+                if (files == null && ("share-v1" in caps || "share-v2" in caps)) {
+                    files = GuestFiles("share-v2" in caps, ::send)
+                }
+                consume(packet)
+            }
+            "FOK", "FERR" -> files?.receive(packet)
             else -> consume(packet)
         }
     }
 
     override fun disconnect() {
-        exchange.close()
+        files?.close()
         runCatching { Os.shutdown(connection.fileDescriptor, OsConstants.SHUT_RDWR) }
         runCatching { output.close() }
         runCatching { input.close() }
     }
 }
 
-class LocalSession(context: Context) : Session(false) {
+class LocalSession(context: Context, socketName: String) : Session(false) {
     internal override val files: WorkspaceFiles
     private val process: Process
     private val shellName: String
@@ -146,6 +156,7 @@ class LocalSession(context: Context) : Session(false) {
         linkTool("git-remote-https", File(native, "libcordigitremote.so"))
         linkTool("curl", File(native, "libcordicurl.so"))
         linkTool("rg", File(native, "libcordirg.so"))
+        linkTool("cordi", File(native, "libcordicli.so"))
         val templates = File(prefix, "share/git-core/templates").apply { mkdirs() }
         // The upstream paths belong to Termux. Use the APK's CA bundle and
         // our own exec directory without reading another app's files.
@@ -163,6 +174,7 @@ class LocalSession(context: Context) : Session(false) {
         builder.environment().apply {
             clear()
             put("HOME", home.path)
+            put("CORDI_SOCKET", "@$socketName")
             put("PREFIX", prefix.path)
             put("USER", "cordi")
             put("PATH", "${home.path}/bin:${bin.path}:/system/bin")

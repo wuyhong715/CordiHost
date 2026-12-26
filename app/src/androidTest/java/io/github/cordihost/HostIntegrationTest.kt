@@ -66,6 +66,7 @@ class HostIntegrationTest {
         assertEquals(run, host.state.value.runId)
         verifyProjectTools()
         captureRenderedScreen("terminal.png")
+        verifyBridge()
         roundTrip(checkNotNull(host.activeFiles))
         compose.onNodeWithContentDescription("文件交换").performClick()
         compose.waitUntil(15000) { host.exchange.state.value.items.any { it.name == "测试项目 01.bin" } }
@@ -78,6 +79,29 @@ class HostIntegrationTest {
         compose.onNodeWithText("停止").performClick()
         compose.waitUntil(10000) { host.state.value.phase == Phase.IDLE }
         assertTrue(result.exists())
+    }
+
+    private fun verifyBridge() {
+        fun checkCommand(command: String, expected: String) {
+            val result = File.createTempFile("bridge-", ".txt", File(context.filesDir, "home"))
+            try {
+                compose.runOnUiThread { host.keys("($command) > " + result.name + " 2>&1\r") }
+                compose.waitUntil(12000) { result.readText().contains(expected) }
+            } finally {
+                result.delete()
+            }
+        }
+        checkCommand("cordi status", "NATIVE")
+        checkCommand("cordi dirs", "访问权限")
+        compose.onNodeWithContentDescription("Agent 与目录").performClick()
+        compose.onNodeWithContentDescription("允许本次会话访问 Android 工具").performClick()
+        compose.onNodeWithText("本次会话已开启").assertIsDisplayed()
+        captureRenderedScreen("agent.png")
+        checkCommand("cordi dirs", "directories")
+        checkCommand("""echo '{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"android_dirs"}}' | cordi mcp""", "directories")
+        compose.onNodeWithContentDescription("允许本次会话访问 Android 工具").performClick()
+        checkCommand("cordi dirs", "访问权限")
+        compose.onNodeWithContentDescription("返回").performClick()
     }
 
     private fun awaitVisible(expected: String) {

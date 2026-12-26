@@ -1,16 +1,21 @@
 package io.github.cordihost
 
+import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import android.graphics.Color
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.mutableStateOf
 import io.github.cordihost.host.HostApplication
+import io.github.cordihost.host.IncomingShare
 import io.github.cordihost.ui.CordiHost
 
 class MainActivity : ComponentActivity() {
     private val controller get() = (application as HostApplication).controller
+    private val incoming = mutableStateOf<IncomingShare?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -18,7 +23,27 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
-        setContent { CordiHost(controller) }
+        if (savedInstanceState?.getBoolean("shareConsumed") != true) readShare(intent)
+        setContent { CordiHost(controller, incoming.value) { incoming.value = null } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            setIntent(intent)
+            readShare(intent)
+        }
+    }
+
+    private fun readShare(intent: Intent) {
+        if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
+        incoming.value = IncomingShare.parse(this, intent)
+        if (incoming.value == null) Toast.makeText(this, "无法读取分享内容，请使用文件交换", Toast.LENGTH_SHORT).show()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("shareConsumed", incoming.value == null)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onResume() {

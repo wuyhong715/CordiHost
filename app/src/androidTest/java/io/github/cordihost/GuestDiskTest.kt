@@ -18,11 +18,11 @@ class GuestDiskTest {
         val instance = "1b".repeat(16)
         val store = GuestStore(context, instance, parent)
         try {
-            assertFalse(store.hasDisk())
+            assertEquals(0, store.diskCapacity())
             var last = ""
             val config = store.prepare(1024) { last = it }
             assertEquals("root.img 100", last)
-            assertTrue(store.hasDisk())
+            assertEquals(4, store.diskCapacity())
             val object1 = JSONObject(config.readText())
             val root = File(object1.getJSONArray("disks").getJSONObject(0).getString("image"))
             assertEquals(GuestImage.DISK_SIZE, root.length())
@@ -35,8 +35,12 @@ class GuestDiskTest {
                 disk.seek(GuestImage.DISK_SIZE - marker.size)
                 disk.write(marker)
             }
-            val updated = store.prepare(2048) { fail("Existing disk was unpacked again") }
-            assertEquals(2048, JSONObject(updated.readText()).getInt("memory_mib"))
+            val updated = store.prepare(8192, 32, true) { fail("Existing disk was unpacked again") }
+            assertEquals(8192, JSONObject(updated.readText()).getInt("memory_mib"))
+            assertTrue(JSONObject(updated.readText()).getString("params").endsWith("cordihost.public=1"))
+            assertEquals(32, store.diskCapacity())
+            store.prepare(1536, 4) { fail("A disk must not be shrunk or reformatted") }
+            assertEquals(32, store.diskCapacity())
             RandomAccessFile(root, "r").use { disk ->
                 disk.seek(GuestImage.DISK_SIZE - marker.size)
                 val actual = ByteArray(marker.size)
@@ -44,7 +48,7 @@ class GuestDiskTest {
                 assertArrayEquals(marker, actual)
             }
             store.delete()
-            assertFalse(store.hasDisk())
+            assertEquals(0, store.diskCapacity())
         } finally {
             parent.deleteRecursively()
         }

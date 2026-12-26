@@ -20,6 +20,11 @@ class GuestImageTest {
         val config = JSONObject(image.config("/dir", 1536))
         assertEquals("/dir/kernel", config.getString("kernel"))
         assertEquals(1536, config.getInt("memory_mib"))
+        assertEquals("console=hvc0", config.getString("params"))
+        val internet = JSONObject(image.config("/dir", 32768, internet = true))
+        assertEquals("console=hvc0 cordihost.public=1", internet.getString("params"))
+        assertEquals(32768, internet.getInt("memory_mib"))
+        assertThrows(IllegalArgumentException::class.java) { image.config("/dir", 65536) }
         assertFalse(config.getBoolean("protected"))
         assertEquals("hvc0", config.getString("console_input_device"))
         assertEquals("*", config.getString("platform_version"))

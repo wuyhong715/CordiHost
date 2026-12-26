@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Process
 import android.system.Os
 import android.system.OsConstants
+import io.github.cordihost.host.RuntimePolicy
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.zip.GZIPInputStream
@@ -41,10 +42,12 @@ internal class GuestStore(
         return file
     }
 
-    fun hasDisk(): Boolean {
-        if (!root.exists()) return false
+    fun diskCapacity(): Int {
+        if (!root.exists()) return 0
         validateDirectory()
-        return existing("root.img")?.length() == GuestImage.DISK_SIZE
+        val size = existing("root.img")?.length() ?: return 0
+        return RuntimePolicy.diskChoices.firstOrNull { RuntimePolicy.diskBytes(it) == size }
+            ?: error("已有磁盘长度异常，已保留原文件")
     }
 
     private fun replace(name: String, writer: (RandomAccessFile) -> Unit) {
@@ -60,13 +63,14 @@ internal class GuestStore(
         }
     }
 
-    fun prepare(memoryMiB: Int, progress: (String) -> Unit): File {
+    fun prepare(memoryMiB: Int, diskGiB: Int = 4, internet: Boolean = false, progress: (String) -> Unit): File {
+        val requested = RuntimePolicy.diskBytes(diskGiB)
         if (!root.exists()) Os.mkdir(root.path, 448) // 0700
         validateDirectory()
         val manifest = context.assets.open("guest/manifest.json").bufferedReader().use { it.readText() }
         val image = GuestImage.parse(manifest)
         val disk = existing("root.img")
-        check(disk == null || disk.length() == GuestImage.DISK_SIZE) { "已有磁盘损坏，未覆盖原文件" }
+        val current = diskCapacity()
         if (disk == null) {
             check(root.usableSpace > 2L * 1024 * 1024 * 1024) { "请至少留出 2 GiB 空间" }
         }
@@ -95,7 +99,17 @@ internal class GuestStore(
                 }
             }
         }
-        replace("vm.json") { it.write(image.config(root.path, memoryMiB).toByteArray()) }
+        // Never shrink a disk. Growth is sparse and the guest expands the
+        // mounted ext4 filesystem on boot, including after an interrupted boot.
+        if (diskGiB > maxOf(current, 4)) {
+            val file = checkNotNull(existing("root.img"))
+            RandomAccessFile(file, "rw").use {
+                check(it.length() == RuntimePolicy.diskBytes(maxOf(current, 4)))
+                it.setLength(requested)
+                it.fd.sync()
+            }
+        }
+        replace("vm.json") { it.write(image.config(root.path, memoryMiB, internet).toByteArray()) }
         return File(root, "vm.json")
     }
 

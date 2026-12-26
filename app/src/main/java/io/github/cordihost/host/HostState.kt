@@ -5,9 +5,17 @@ data class HostState(
     val probe: Probe = Probe(Capability.UNCHECKED),
     val preference: Preference = Preference.AUTO,
     val memory: Int = 1536,
-    val https: Boolean = false,
+    val deviceMemoryMiB: Int = 0,
+    val matchHost: Boolean = true,
+    val diskGiB: Int = 16,
+    val networkMode: NetworkMode = NetworkMode.OFFLINE,
     val online: Boolean = false,
-    val disk: Boolean? = null,
+    val publicNetwork: Boolean = false,
+    val diskCapacity: Int? = null,
+    val guestCapabilities: Set<String> = emptySet(),
+    val previews: List<PreviewPort> = emptyList(),
+    val previewError: String? = null,
+    val bridgeEnabled: Boolean = false,
     val phase: Phase = Phase.IDLE,
     val localShell: String = "BusyBox",
     val backend: Backend? = null,
@@ -23,7 +31,15 @@ data class HostState(
     val ableToForceStop: Boolean = false,
     val deleting: Boolean = false
 ) {
+    val disk: Boolean? get() = diskCapacity?.let { it > 0 }
+    val bridgeAvailable: Boolean get() = phase == Phase.ACTIVE && (backend == Backend.NATIVE || "agent-v1" in guestCapabilities)
+    val previewAvailable: Boolean get() = activeGuest && "preview-v1" in guestCapabilities
     val busy: Boolean get() = phase != Phase.IDLE && phase != Phase.FAILED
     val selection: Backend? get() = RuntimePolicy.decide(preference, access, probe.capability)
     val activeGuest: Boolean get() = phase == Phase.ACTIVE && backend == Backend.AVF
+}
+
+data class PreviewPort(val phone: Int, val guest: Int) {
+    init { require(phone in 1024..65535 && guest in 1..65535) }
+    val url: String get() = "http://127.0.0.1:$phone/"
 }

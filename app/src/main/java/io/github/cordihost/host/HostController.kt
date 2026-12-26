@@ -1,6 +1,8 @@
 package io.github.cordihost.host
 
+import android.app.ActivityManager
 import android.content.Context
+import android.net.Uri
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -8,6 +10,9 @@ import android.os.Build
 import android.os.SystemClock
 import android.system.Os
 import androidx.core.content.edit
+import io.github.cordihost.agent.AgentBridge
+import io.github.cordihost.agent.AgentEndpoint
+import io.github.cordihost.agent.FolderGrant
 import io.github.cordihost.avf.IVirtualMachineHost
 import io.github.cordihost.avf.ShizukuAccess
 import io.github.cordihost.avf.VmAccess
@@ -27,6 +32,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,11 +49,18 @@ class HostController(
 ) {
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private val prefs = context.getSharedPreferences("host", Context.MODE_PRIVATE)
+    private val initialNetwork = RuntimePolicy.networkMode(prefs.getString("network", null),
+        prefs.contains("diskId"), prefs.getBoolean("https", false))
     private val instance = prefs.getString("diskId", null) ?: UUID.randomUUID().toString().replace("-", "")
         .also { prefs.edit { putString("diskId", it) } }
     private val current = MutableStateFlow(
         HostState(
-            https = prefs.getBoolean("https", false),
+            networkMode = initialNetwork,
+            deviceMemoryMiB = ActivityManager.MemoryInfo().also {
+                context.getSystemService(ActivityManager::class.java).getMemoryInfo(it)
+            }.totalMem.div(1024 * 1024).toInt(),
+            matchHost = prefs.getBoolean("matchHost", true),
+            diskGiB = prefs.getInt("diskGiB", 16).takeIf { it in RuntimePolicy.diskChoices } ?: 16,
             preference = Preference.entries.firstOrNull { it.name == prefs.getString("mode", "") } ?: Preference.AUTO,
             memory = prefs.getInt("memory", 1536).takeIf { it in RuntimePolicy.memoryChoices } ?: 1536
         )
@@ -57,16 +71,23 @@ class HostController(
     val desktop = image.asStateFlow()
     private val awaitingFrame = AtomicBoolean()
     private var frameAt = 0L
-    private var foreground = false
+    @Volatile private var foreground = false
     private var probeJob: Job? = null
     private var probedAt: Long? = null
     private var service: IVirtualMachineHost? = null
-    private var session: Session? = null
+    @Volatile private var session: Session? = null
+    @Volatile private var network: GuestNetwork? = null
     private var serviceStarting: CompletableDeferred<Unit>? = null
     internal val activeFiles: WorkspaceFiles?
         get() = if (current.value.phase == Phase.ACTIVE) session?.files else null
     internal val exchange = DocumentExchange(context, scope) { run ->
         if (current.value.runId == run) activeFiles else null
+    }
+    internal val agent = AgentBridge(context, { current.value }, { activeFiles }, { foreground }) { guest ->
+        withContext(Dispatchers.Main.immediate) {
+            current.value.previews.firstOrNull { it.guest == guest }
+                ?: bindPreview(PreviewPort(if (guest >= 1024) guest else 8000 + guest, guest))
+        }
     }
     private var timeout: Job? = null
     private var permissionTimer: Job? = null
@@ -76,6 +97,7 @@ class HostController(
     private val access = accessFactory(context, ::permissionChanged, ::connectionLost)
 
     init {
+        if (!prefs.contains("network")) prefs.edit { putString("network", initialNetwork.name) }
         access.listen()
     }
 
@@ -114,7 +136,7 @@ class HostController(
             probedAt = null
             probeJob?.cancel()
             if (current.value.backend == Backend.AVF && current.value.busy) connectionLost()
-            current.update { it.copy(probe = initialProbe() ?: Probe(Capability.UNCHECKED), disk = null) }
+            current.update { it.copy(probe = initialProbe() ?: Probe(Capability.UNCHECKED), diskCapacity = null) }
             releaseIfIdle()
         } else if (foreground && !current.value.busy && !current.value.deleting) {
             if (probedAt?.let { SystemClock.elapsedRealtime() - it < 60000 } != true) probe()
@@ -136,7 +158,7 @@ class HostController(
             reason = "Shizuku 已断开，虚拟机连接中止"
             closeSession()
         }
-        current.update { it.copy(probe = Probe(Capability.UNAVAILABLE, "Shizuku 服务已断开"), disk = null) }
+        current.update { it.copy(probe = Probe(Capability.UNAVAILABLE, "Shizuku 服务已断开"), diskCapacity = null) }
     }
 
     // Android's ABI list may include translated binaries. Only the host kernel
@@ -161,7 +183,7 @@ class HostController(
                 }
                 val host = access.service()
                 service = host
-                val (answer, disk) = withContext(Dispatchers.IO) { host.probe() to host.hasDisk(instance) }
+                val (answer, disk) = withContext(Dispatchers.IO) { host.probe() to host.diskCapacity(instance) }
                 val detail = answer.substringAfter('\n', "")
                 val result = when (val code = answer.substringBefore('\n')) {
                     "MISSING" -> Probe(Capability.NO_TOOL)
@@ -174,7 +196,10 @@ class HostController(
                     limit.copy(detail = result.detail)
                 } else result
                 probedAt = SystemClock.elapsedRealtime()
-                current.update { it.copy(probe = eligible, disk = disk) }
+                current.update {
+                    val selected = if (disk > 0 && !prefs.contains("diskGiB")) disk else maxOf(disk, it.diskGiB)
+                    it.copy(probe = eligible, diskCapacity = disk, diskGiB = selected)
+                }
             } catch (e: Exception) {
                 if (e is CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
                 current.update { it.copy(probe = Probe(Capability.UNAVAILABLE, e.describe())) }
@@ -196,10 +221,73 @@ class HostController(
         current.update { it.copy(memory = value) }
     }
 
-    fun https(enabled: Boolean) {
+    fun networkMode(mode: NetworkMode) {
         if (current.value.busy) return
-        prefs.edit { putBoolean("https", enabled) }
-        current.update { it.copy(https = enabled) }
+        prefs.edit { putString("network", mode.name) }
+        current.update { it.copy(networkMode = mode) }
+    }
+
+    fun diskSize(gib: Int) {
+        if (current.value.busy || gib !in RuntimePolicy.diskChoices || gib < (current.value.diskCapacity ?: 0)) return
+        prefs.edit { putInt("diskGiB", gib) }
+        current.update { it.copy(diskGiB = gib) }
+    }
+
+    fun cpu(matchHost: Boolean) {
+        if (current.value.busy) return
+        prefs.edit { putBoolean("matchHost", matchHost) }
+        current.update { it.copy(matchHost = matchHost) }
+    }
+
+    fun enableBridge(enabled: Boolean) {
+        if (enabled && !current.value.bridgeAvailable) return
+        current.update { it.copy(bridgeEnabled = enabled) }
+        if (!enabled) agent.cancel()
+    }
+
+    fun addFolder(uri: Uri, flags: Int, writable: Boolean) {
+        agent.cancel()
+        scope.launch(Dispatchers.IO) { agent.folders.register(uri, flags, writable) }
+    }
+
+    internal fun revokeFolder(grant: FolderGrant) {
+        agent.cancel()
+        scope.launch(Dispatchers.IO) { agent.folders.revoke(grant) }
+    }
+
+    private suspend fun bindPreview(rule: PreviewPort): PreviewPort {
+        val relay = checkNotNull(network) { "来宾网络已断开" }
+        check(current.value.previewAvailable) { "此会话不支持预览" }
+        check(current.value.previews.none { it.phone == rule.phone }) { "手机端口已映射" }
+        try {
+            relay.preview(rule)
+        } catch (e: java.io.IOException) {
+            error("无法监听手机端口，可能已被占用")
+        }
+        if (relay !== network || !current.value.previewAvailable) {
+            relay.stopPreview(rule.phone)
+            error("会话已结束")
+        }
+        current.update { it.copy(previews = it.previews + rule, previewError = null) }
+        return rule
+    }
+
+    fun addPreview(phone: Int, guest: Int) {
+        if (!current.value.previewAvailable) return
+        scope.launch {
+            try {
+                bindPreview(PreviewPort(phone, guest))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                current.update { it.copy(previewError = failure.describe()) }
+            }
+        }
+    }
+
+    fun removePreview(phone: Int) {
+        network?.stopPreview(phone)
+        current.update { it.copy(previews = it.previews.filterNot { rule -> rule.phone == phone }, previewError = null) }
     }
 
     fun deleteDisk() {
@@ -210,7 +298,7 @@ class HostController(
             try {
                 val host = access.service()
                 withContext(Dispatchers.IO) { host.deleteDisk(instance) }
-                current.update { it.copy(disk = false, error = null) }
+                current.update { it.copy(diskCapacity = 0, error = null) }
             } catch (e: Exception) {
                 current.update { it.copy(error = "删除失败 · ${e.describe()}") }
             } finally {
@@ -283,7 +371,8 @@ class HostController(
     }
 
     private suspend fun runOne(backend: Backend): String? {
-        var network: GuestNetwork? = null
+        val parent = currentCoroutineContext().job
+        val endpoint = AgentEndpoint(parent, agent.protocol(current.value.runId)) { session?.send(it) == true }
         var opened = false
         var shutdown = false
         var failure: String? = null
@@ -292,9 +381,12 @@ class HostController(
                 Backend.AVF -> {
                     val host = access.service()
                     service = host
-                    withContext(Dispatchers.IO) { GuestSession(host, instance, current.value.memory) }
+                    withContext(Dispatchers.IO) { GuestSession(host, instance, current.value) }
                 }
-                Backend.NATIVE -> withContext(Dispatchers.IO) { LocalSession(context) }
+                Backend.NATIVE -> withContext(Dispatchers.IO) {
+                    endpoint.listen()
+                    LocalSession(context, endpoint.socketName)
+                }
             }
             session = target
             if (userStopped) {
@@ -310,29 +402,43 @@ class HostController(
             }
             target.run { packet ->
                 when (packet.type) {
+                    "CAPS" -> if (target.guest && !opened) {
+                        val caps = packet.text().take(512).split(' ').toSet()
+                        current.update { it.copy(guestCapabilities = caps) }
+                    }
                     "HELLO", "LOCAL" -> {
                         if (opened) return@run
                         if (target.guest) check(packet.type == "HELLO" && packet.text() == "debian-13 arm64 v1")
                         opened = true
-                        if (target.guest && current.value.https) {
-                            network = GuestNetwork(target::send)
-                            target.send(ConsoleCodec.guest("NETWORK", "1".toByteArray()))
+                        if (target.guest) {
+                            val modern = "public-v1" in current.value.guestCapabilities
+                            val mode = current.value.networkMode
+                            network = GuestNetwork(mode, modern, parent, target::send)
+                            if (mode != NetworkMode.OFFLINE) {
+                                val option = if (modern && mode == NetworkMode.INTERNET) "public" else "1"
+                                target.send(ConsoleCodec.guest("NETWORK", option.toByteArray()))
+                            }
                         }
                         target.send(ConsoleCodec.size(target.guest, requestedSize.first, requestedSize.second))
                         current.update {
                             if (it.phase == Phase.STOPPING) it else it.copy(
                                 phase = Phase.ACTIVE, started = SystemClock.elapsedRealtime(), progress = "",
-                                disk = if (target.guest) true else it.disk,
+                                diskCapacity = if (target.guest) it.diskGiB else it.diskCapacity,
                                 localShell = if (target.guest) it.localShell else packet.text()
                             )
                         }
                     }
-                    "NETREADY" -> if (network != null) current.update { it.copy(online = true) }
-                    "NETOPEN", "NETTX", "NETACK", "NETDONE" -> network?.receive(packet)
+                    "NETREADY" -> if (network != null) current.update {
+                        it.copy(online = it.networkMode != NetworkMode.OFFLINE,
+                            publicNetwork = it.networkMode == NetworkMode.INTERNET && packet.text() == "public")
+                    }
+                    "TCPOPEN", "UDPTX", "NETOPEN", "NETTX", "NETACK", "NETFIN", "NETOK", "NETDONE" -> network?.receive(packet)
+                    "ACALL", "ACANCEL" -> if (target.guest && opened) endpoint.receive(packet)
+                    "WARNING" -> current.update { it.copy(error = packet.text().take(200)) }
                     "PREP" -> if (!opened) current.update { it.copy(progress = "校验镜像 · ${packet.text().take(40)}%") }
                     "BOOT" -> if (!opened) current.update {
                         if (it.phase == Phase.STOPPING) it else it.copy(
-                            phase = Phase.BOOTING, progress = "等待 Debian 启动", disk = true
+                            phase = Phase.BOOTING, progress = "等待 Debian 启动", diskCapacity = it.diskGiB
                         )
                     }
                     "OUT" -> if (opened) terminal.append(packet.body)
@@ -356,7 +462,14 @@ class HostController(
             reason ?: e.describe()
         } finally {
             timeout?.cancel()
+            agent.cancel()
+            endpoint.close()
             network?.close()
+            network = null
+            current.update {
+                it.copy(bridgeEnabled = false, publicNetwork = false, guestCapabilities = emptySet(),
+                    previews = emptyList(), previewError = null)
+            }
             exchange.reset()
             session = null
         }
@@ -412,6 +525,8 @@ class HostController(
         val state = current.value
         if (!state.busy || state.phase == Phase.STOPPING) return
         userStopped = true
+        enableBridge(false)
+        network?.close()
         exchange.reset()
         current.update { it.copy(phase = Phase.STOPPING, progress = "正在停止") }
         timeout?.cancel()

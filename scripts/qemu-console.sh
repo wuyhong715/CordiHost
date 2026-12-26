@@ -6,8 +6,9 @@ mkdir -p "$dir"
 for file in kernel initrd root.img; do
     gzip -dc "dist/assets/guest/$file.chz" | dd of="$dir/$file" bs=65536 conv=sparse status=none
 done
+truncate -s 16G "$dir/root.img"
 exec qemu-system-aarch64 -machine virt -cpu max -m 1536 -nodefaults -display none -no-reboot \
-    -kernel "$dir/kernel" -initrd "$dir/initrd" -append "$(cat guest/boot-params.txt)" \
+    -kernel "$dir/kernel" -initrd "$dir/initrd" -append "$(cat guest/boot-params.txt) cordihost.public=1" \
     -drive "file=$dir/root.img,if=none,format=raw,id=root" -device virtio-blk-pci,drive=root \
     -device virtio-serial-pci -chardev "socket,id=console,path=$dir/console.sock,server=on,wait=on" \
     -device virtconsole,chardev=console

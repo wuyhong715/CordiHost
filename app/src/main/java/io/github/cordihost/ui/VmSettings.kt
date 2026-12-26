@@ -1,0 +1,158 @@
+package io.github.cordihost.ui
+
+import android.content.Intent
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
+import io.github.cordihost.host.*
+
+@Composable
+internal fun VmResources(
+    state: HostState, memory: (Int) -> Unit, disk: (Int) -> Unit, cpu: (Boolean) -> Unit,
+    mode: (NetworkMode) -> Unit, wipe: () -> Unit
+) {
+    val editable = !state.busy && !state.deleting
+    Section("Debian 虚拟机") {
+        val maximum = state.deviceMemoryMiB.coerceAtLeast(1536)
+        ResourceMenu("内存", state.memory, RuntimePolicy.memoryChoices.filter { it <= maximum },
+            editable, { if (it == 1536) "1.5 GiB" else (it / 1024).toString() + " GiB" }, memory)
+        if (state.memory > maximum * 2 / 3) {
+            Text("手机物理内存约 " + maximum + " MiB。请为 Android 保留空间，以减少系统回收。",
+                color = Warm, fontSize = 13.sp)
+        }
+        Text("CPU 拓扑", color = TextMain, fontWeight = FontWeight.Medium)
+        Choice(listOf(true, false), state.matchHost, { if (it) "匹配宿主" else "单核" }, cpu, enabled = editable,
+            modifier = Modifier.background(Ink, RoundedCornerShape(16.dp)))
+        HorizontalDivider(color = Line)
+        ResourceMenu("系统磁盘", state.diskGiB,
+            RuntimePolicy.diskChoices.filter { it >= (state.diskCapacity ?: 0) },
+            editable, { if (it == 1024) "1 TiB" else "$it GiB" }, disk)
+        val installed = state.diskCapacity
+        if (installed != null && installed > 0 && installed < state.diskGiB) {
+            Text("将在下次启动时从 " + installed + " GiB 扩容。此操作无法缩小磁盘，请先备份重要文件。",
+                color = Warm, fontSize = 13.sp)
+        }
+        Hint("按写入量占用手机空间。运行时无法调整资源。磁盘位于 /data/local/tmp，系统清理可能移除它，卸载前请导出数据并删除磁盘。")
+        if (state.disk == true) {
+            TextButton(wipe, enabled = editable && state.probe.capability != Capability.CHECKING) {
+                Mark(Glyph.Trash, tint = if (editable) Alert else Muted)
+                Spacer(Modifier.width(6.dp))
+                Text(if (state.deleting) "正在删除" else "删除虚拟磁盘", color = if (editable) Alert else Muted)
+            }
+        } else Text(if (state.disk == false) "尚未创建磁盘" else "授权后检查磁盘", color = Muted)
+    }
+    Section("Debian 网络") {
+        Choice(NetworkMode.entries, state.networkMode, {
+            when (it) {
+                NetworkMode.OFFLINE -> "离线"
+                NetworkMode.HTTPS -> "仅 HTTPS"
+                NetworkMode.INTERNET -> "公网"
+            }
+        }, mode, enabled = editable)
+        Hint(when (state.networkMode) {
+            NetworkMode.OFFLINE -> "不提供外网连接。仍可从手机访问主动映射的来宾服务。"
+            NetworkMode.HTTPS -> "只通过代理访问公网域名的 443 端口，适用于 APT 和支持 HTTPS_PROXY 的软件。"
+            NetworkMode.INTERNET -> "使用手机网络流量，支持公网 TCP、UDP 和系统 DNS。普通程序可直接联网。默认不开放任何入站端口。"
+        })
+        if (state.activeGuest && state.networkMode != NetworkMode.OFFLINE) {
+            val fallback = state.networkMode == NetworkMode.INTERNET && !state.publicNetwork
+            Indicator(when {
+                !state.online -> "等待网络就绪"
+                fallback -> "当前来宾仅提供 HTTPS 代理"
+                state.publicNetwork -> "公网接口已启动"
+                else -> "HTTPS 代理已启动"
+            }, if (state.online && !fallback) Mint else Warm)
+        }
+    }
+}
+
+@Composable
+private fun ResourceMenu(
+    label: String, selected: Int, values: List<Int>, enabled: Boolean,
+    format: (Int) -> String, onSelect: (Int) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                .clickable(enabled = enabled) { expanded = true },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(label, Modifier.weight(1f), color = TextMain, fontWeight = FontWeight.Medium)
+            Text(format(selected), color = if (enabled) Mint else Muted)
+            Mark(Glyph.Next, Modifier.padding(start = 5.dp).size(16.dp), Muted)
+        }
+        DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+            for (item in values) {
+                DropdownMenuItem(
+                    text = { Text(format(item)) },
+                    trailingIcon = { if (item == selected) Mark(Glyph.Check, tint = Mint) },
+                    onClick = { onSelect(item); expanded = false }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PreviewSection(state: HostState, addPort: (Int, Int) -> Unit, removePort: (Int) -> Unit) {
+    val context = LocalContext.current
+    var guest by rememberSaveable(state.runId) { mutableStateOf("8000") }
+    var phone by rememberSaveable(state.runId) { mutableStateOf("") }
+    val remote = guest.toIntOrNull() ?: 0
+    val local = if (phone.isEmpty()) remote else phone.toIntOrNull() ?: 0
+    Section("手机浏览器预览") {
+        Hint("仅在手机本机监听，其他手机应用也能访问。关闭映射或结束会话即可断开。")
+        if (!state.previewAvailable) {
+            Hint(if (state.activeGuest) "当前来宾镜像不支持端口映射。" else "启动 Debian 后可在这里映射本地服务。")
+            return@Section
+        }
+        for (rule in state.previews) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(rule.url, color = Mint, fontSize = 14.sp)
+                    Text("Debian · " + rule.guest, color = Muted, fontSize = 12.sp)
+                }
+                IconAction(Glyph.External, "在浏览器打开端口 " + rule.phone, {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, rule.url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
+                    }.onFailure { Toast.makeText(context, "请在浏览器中打开该地址", Toast.LENGTH_SHORT).show() }
+                })
+                IconAction(Glyph.Stop, "关闭映射 " + rule.phone, { removePort(rule.phone) }, tint = Alert)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PortField(guest, "来宾端口", "", Modifier.weight(1f)) { guest = it }
+            PortField(phone, "手机端口", "默认相同", Modifier.weight(1f)) { phone = it }
+        }
+        if (phone.isEmpty() && remote in 1..1023) Hint("请指定 1024 至 65535 的手机端口。")
+        state.previewError?.let { Text(it, color = Alert, fontSize = 14.sp) }
+        Button({ addPort(local, remote) }, enabled = remote in 1..65535 && local in 1024..65535,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) {
+            Text("添加映射")
+        }
+    }
+}
+
+@Composable
+private fun PortField(value: String, label: String, hint: String, modifier: Modifier, change: (String) -> Unit) {
+    OutlinedTextField(value, { v -> if (v.length <= 5 && v.all { it in '0'..'9' }) change(v) },
+        modifier = modifier, singleLine = true, label = { Text(label, fontSize = 13.sp) },
+        placeholder = { Text(hint, fontSize = 13.sp) },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+}
