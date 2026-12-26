@@ -1,0 +1,372 @@
+package io.github.cordihost.host
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
+import android.os.SystemClock
+import io.github.cordihost.avf.IVirtualMachineHost
+import io.github.cordihost.avf.ShizukuAccess
+import io.github.cordihost.terminal.ConsoleCodec
+import io.github.cordihost.terminal.GuestSession
+import io.github.cordihost.terminal.LocalSession
+import io.github.cordihost.terminal.Packet
+import io.github.cordihost.terminal.Session
+import io.github.cordihost.terminal.TerminalHistory
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class HostController(private val context: Context) {
+    private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+    private val prefs = context.getSharedPreferences("host", Context.MODE_PRIVATE)
+    private val instance = prefs.getString("diskId", null) ?: UUID.randomUUID().toString().replace("-", "")
+        .also { prefs.edit().putString("diskId", it).apply() }
+    private val current = MutableStateFlow(
+        HostState(
+            preference = Preference.entries.firstOrNull { it.name == prefs.getString("mode", "") } ?: Preference.AUTO,
+            memory = prefs.getInt("memory", 1536).takeIf { it in RuntimePolicy.memoryChoices } ?: 1536
+        )
+    )
+    val state = current.asStateFlow()
+    val terminal = TerminalHistory()
+    private val image = MutableStateFlow<Bitmap?>(null)
+    val desktop = image.asStateFlow()
+    private val awaitingFrame = AtomicBoolean()
+    private var frameAt = 0L
+    private var foreground = false
+    private var probeJob: Job? = null
+    private var service: IVirtualMachineHost? = null
+    private var session: Session? = null
+    private var timeout: Job? = null
+    private var permissionTimer: Job? = null
+    @Volatile private var reason: String? = null
+    @Volatile private var userStopped = false
+    @Volatile private var requestedSize = 80 to 24
+    private val access = ShizukuAccess(context, ::permissionChanged, ::connectionLost)
+
+    init {
+        access.listen()
+    }
+
+    fun visible(visible: Boolean) {
+        foreground = visible
+        access.foreground(visible)
+        if (visible) {
+            current.update {
+                it.copy(
+                    hasTermux = launchedByPackage("com.termux"),
+                    hasX11 = launchedByPackage("com.termux.x11")
+                )
+            }
+        }
+    }
+
+    private fun launchedByPackage(name: String) = context.packageManager.getLaunchIntentForPackage(name) != null
+
+    fun refresh() {
+        access.refresh()
+    }
+
+    fun requestAccess() = access.request()
+
+    private fun permissionChanged(value: Access) {
+        current.update { it.copy(access = value) }
+        permissionTimer?.cancel()
+        if (value == Access.REQUESTING) {
+            permissionTimer = scope.launch {
+                delay(61000)
+                if (foreground) refresh()
+            }
+        }
+        if (value != Access.GRANTED) {
+            probeJob?.cancel()
+            if (current.value.backend == Backend.AVF && current.value.busy) connectionLost()
+            current.update { it.copy(probe = initialProbe() ?: Probe(Capability.UNCHECKED), disk = null) }
+        } else if (foreground && !current.value.busy && !current.value.deleting) {
+            probe()
+        }
+    }
+
+    private fun connectionLost() {
+        service = null
+        probeJob?.cancel()
+        if (current.value.backend == Backend.AVF && current.value.busy) {
+            reason = "Shizuku 已断开，虚拟机连接中止"
+            closeSession()
+        }
+        current.update { it.copy(probe = Probe(Capability.UNAVAILABLE, "Shizuku 服务已断开"), disk = null) }
+    }
+
+    private fun initialProbe(): Probe? = when {
+        Build.VERSION.SDK_INT < 35 -> Probe(Capability.OLD_ANDROID)
+        "arm64-v8a" !in Build.SUPPORTED_ABIS -> Probe(Capability.WRONG_ABI)
+        else -> null
+    }
+
+    private fun probe() {
+        if (probeJob?.isActive == true) return
+        initialProbe()?.let { p ->
+            current.update { it.copy(probe = p) }
+            return
+        }
+        current.update { it.copy(probe = Probe(Capability.CHECKING)) }
+        probeJob = scope.launch {
+            try {
+                val found = withContext(Dispatchers.IO) { context.assets.list("guest")?.contains("manifest.json") == true }
+                if (!found) {
+                    current.update { it.copy(probe = Probe(Capability.NO_IMAGE)) }
+                    return@launch
+                }
+                val host = access.service()
+                service = host
+                val (answer, disk) = withContext(Dispatchers.IO) { host.probe() to host.hasDisk(instance) }
+                val detail = answer.substringAfter('\n', "")
+                val result = when (val code = answer.substringBefore('\n')) {
+                    "MISSING" -> Probe(Capability.NO_TOOL)
+                    "DENIED" -> Probe(Capability.PERMISSION, detail)
+                    "TIMEOUT" -> Probe(Capability.UNAVAILABLE, "vm info 超时")
+                    else -> RuntimePolicy.parseVmInfo(code.toIntOrNull() ?: -1, detail)
+                }
+                current.update { it.copy(probe = result, disk = disk) }
+            } catch (e: Exception) {
+                if (e is CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
+                current.update { it.copy(probe = Probe(Capability.UNAVAILABLE, e.describe())) }
+            }
+        }
+    }
+
+    fun preference(mode: Preference) {
+        if (current.value.busy) return
+        prefs.edit().putString("mode", mode.name).apply()
+        current.update { it.copy(preference = mode, error = null, phase = Phase.IDLE, fallback = null) }
+    }
+
+    fun memory(value: Int) {
+        if (current.value.busy || value !in RuntimePolicy.memoryChoices) return
+        prefs.edit().putInt("memory", value).apply()
+        current.update { it.copy(memory = value) }
+    }
+
+    fun deleteDisk() {
+        val state = current.value
+        if (state.busy || state.deleting || state.disk != true) return
+        current.update { it.copy(deleting = true) }
+        scope.launch {
+            try {
+                val host = access.service()
+                withContext(Dispatchers.IO) { host.deleteDisk(instance) }
+                current.update { it.copy(disk = false, error = null) }
+            } catch (e: Exception) {
+                current.update { it.copy(error = "删除失败 · ${e.describe()}") }
+            } finally {
+                current.update { it.copy(deleting = false) }
+            }
+        }
+    }
+
+    fun start() {
+        val state = current.value
+        if (!foreground || state.busy || state.deleting) return
+        val target = state.selection ?: return
+        userStopped = false
+        reason = null
+        terminal.clear()
+        image.value = null
+        awaitingFrame.set(false)
+        current.update {
+            it.copy(phase = Phase.PREPARING, backend = target, runId = it.runId + 1, progress = "准备环境",
+                error = null, fallback = null, diagnostic = "", desktopError = null, ableToForceStop = false)
+        }
+        scope.launch {
+            var problem: String? = null
+            try {
+                context.startForegroundService(Intent(context, SessionService::class.java))
+                problem = runOne(target)
+                if (target == Backend.AVF && problem != null && state.preference == Preference.AUTO &&
+                    !userStopped && current.value.phase in listOf(Phase.PREPARING, Phase.BOOTING)) {
+                    // Never forward pending guest input to the local Android user.
+                    reason = null
+                    terminal.clear()
+                    current.update {
+                        it.copy(backend = Backend.NATIVE, phase = Phase.PREPARING, fallback = problem,
+                            progress = "正在启动兼容模式", runId = it.runId + 1)
+                    }
+                    problem = runOne(Backend.NATIVE)
+                }
+            } catch (e: Exception) {
+                problem = e.describe()
+            } finally {
+                timeout?.cancel()
+                context.stopService(Intent(context, SessionService::class.java))
+                val message = if (userStopped) null else reason ?: problem
+                current.update {
+                    it.copy(phase = if (message == null) Phase.IDLE else Phase.FAILED, progress = "",
+                        error = message, started = 0, ableToForceStop = false)
+                }
+                image.value = null
+                if (current.value.access == Access.GRANTED && foreground) probe()
+            }
+        }
+    }
+
+    private suspend fun runOne(backend: Backend): String? {
+        var opened = false
+        var shutdown = false
+        var failure: String? = null
+        return try {
+            val target = when (backend) {
+                Backend.AVF -> {
+                    val host = access.service()
+                    service = host
+                    withContext(Dispatchers.IO) { GuestSession(host, instance, current.value.memory) }
+                }
+                Backend.NATIVE -> withContext(Dispatchers.IO) { LocalSession(context) }
+            }
+            session = target
+            if (userStopped) {
+                closeSession()
+                return null
+            }
+            timeout = scope.launch {
+                delay(if (target.guest) 300000 else 12000)
+                if (current.value.phase in listOf(Phase.PREPARING, Phase.BOOTING)) {
+                    reason = "启动超时，未收到环境就绪信号"
+                    closeSession()
+                }
+            }
+            target.run { packet ->
+                when (packet.type) {
+                    "HELLO", "LOCAL" -> {
+                        if (opened) return@run
+                        if (target.guest) check(packet.type == "HELLO" && packet.text() == "debian-13 arm64 v1")
+                        opened = true
+                        target.send(ConsoleCodec.size(target.guest, requestedSize.first, requestedSize.second))
+                        current.update {
+                            if (it.phase == Phase.STOPPING) it else it.copy(
+                                phase = Phase.ACTIVE, started = SystemClock.elapsedRealtime(), progress = "",
+                                disk = if (target.guest) true else it.disk
+                            )
+                        }
+                    }
+                    "PREP" -> if (!opened) current.update { it.copy(progress = "校验镜像 · ${packet.text().take(40)}%") }
+                    "BOOT" -> if (!opened) current.update {
+                        if (it.phase == Phase.STOPPING) it else it.copy(
+                            phase = Phase.BOOTING, progress = "等待 Debian 启动", disk = true
+                        )
+                    }
+                    "OUT" -> if (opened) terminal.append(packet.body)
+                    "JPEG", "ERROR" -> if (opened) updateDesktop(packet)
+                    "FAIL" -> failure = packet.text().take(480)
+                    "BYE" -> shutdown = true
+                    "LOG" -> current.update {
+                        it.copy(diagnostic = (it.diagnostic + packet.text().trim() + "\n").takeLast(2500))
+                    }
+                }
+            }
+            when {
+                userStopped -> null
+                reason != null -> reason
+                failure != null -> failure
+                !opened -> "环境未能启动，详见诊断"
+                target.guest && !shutdown -> "虚拟机意外断开"
+                else -> null
+            }
+        } catch (e: Exception) {
+            reason ?: e.describe()
+        } finally {
+            timeout?.cancel()
+            session = null
+        }
+    }
+
+    fun keys(text: String) {
+        if (current.value.phase != Phase.ACTIVE || text.length > 65536) return
+        if (session?.keys(text.toByteArray()) == false) {
+            current.update { it.copy(error = "终端繁忙，部分输入未发送") }
+        }
+    }
+
+    fun resize(columns: Int, rows: Int) {
+        val size = columns.coerceIn(1, 512) to rows.coerceIn(1, 256)
+        requestedSize = size
+        val target = session ?: return
+        if (current.value.phase == Phase.ACTIVE) target.send(ConsoleCodec.size(target.guest, size.first, size.second))
+    }
+
+    fun requestFrame(force: Boolean) {
+        if (!foreground || !current.value.activeGuest) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - frameAt < 5000 && awaitingFrame.get()) return
+        frameAt = now
+        awaitingFrame.set(true)
+        val request = if (force || image.value == null) "force" else ""
+        session?.send(ConsoleCodec.guest("FRAME", request.toByteArray()))
+    }
+
+    private fun updateDesktop(packet: Packet) {
+        try {
+            if (packet.type == "ERROR") {
+                current.update { it.copy(desktopError = packet.text().take(160)) }
+            } else if (packet.body.isNotEmpty()) {
+                val data = packet.body
+                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(data, 0, data.size, options)
+                if (options.outWidth != 1024 || options.outHeight != 640 || options.outMimeType != "image/jpeg") return
+                image.value = BitmapFactory.decodeByteArray(data, 0, data.size)
+                current.update { if (it.desktopError == null) it else it.copy(desktopError = null) }
+            }
+        } finally {
+            awaitingFrame.set(false)
+        }
+    }
+
+    fun desktopInput(command: String) {
+        if (!current.value.activeGuest || command.length !in 1..96) return
+        session?.send(ConsoleCodec.guest("X", command.toByteArray()))
+    }
+
+    fun stop() {
+        val state = current.value
+        if (!state.busy || state.phase == Phase.STOPPING) return
+        userStopped = true
+        current.update { it.copy(phase = Phase.STOPPING, progress = "正在停止") }
+        timeout?.cancel()
+        if (state.activeGuest) {
+            session?.send(ConsoleCodec.guest("STOP"))
+            timeout = scope.launch {
+                delay(10000)
+                if (current.value.phase == Phase.STOPPING) current.update { it.copy(ableToForceStop = true) }
+            }
+        } else {
+            closeSession()
+        }
+    }
+
+    fun forceStop() {
+        if (!current.value.ableToForceStop || current.value.phase != Phase.STOPPING) return
+        closeSession()
+    }
+
+    private fun closeSession() {
+        val target = session ?: return
+        val remote = if (target.guest) service else null
+        scope.launch(Dispatchers.IO) {
+            runCatching { remote?.stop() }
+            target.close()
+        }
+    }
+
+    private fun Exception.describe(): String = (message ?: javaClass.simpleName).take(480)
+}

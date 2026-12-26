@@ -1,0 +1,104 @@
+package io.github.cordihost.avf
+
+import android.content.Context
+import android.os.Process
+import android.system.Os
+import android.system.OsConstants
+import java.io.File
+import java.io.RandomAccessFile
+import java.util.zip.GZIPInputStream
+
+/**
+ * Only the UserService touches this non-protected disk. The user can inspect
+ * the directory via their own ADB shell. Never put Android credentials here.
+ */
+internal class GuestStore(private val context: Context, instance: String) {
+    private val root = File("/data/local/tmp", GuestImage.folder(context.applicationInfo.uid, instance))
+    private val generated = GuestImage.names + listOf("vm.json", "install.part", "boot.version")
+
+    private fun validateDirectory() {
+        val st = Os.lstat(root.path)
+        check(OsConstants.S_ISDIR(st.st_mode) && st.st_uid == Process.myUid() && st.st_mode and 63 == 0) {
+            "磁盘目录权限异常"
+        }
+    }
+
+    private fun existing(name: String): File? {
+        val file = File(root, name)
+        val stat = try {
+            Os.lstat(file.path)
+        } catch (e: android.system.ErrnoException) {
+            if (e.errno == OsConstants.ENOENT) return null
+            throw e
+        }
+        check(OsConstants.S_ISREG(stat.st_mode) && stat.st_uid == Process.myUid() && stat.st_nlink == 1L) {
+            "虚拟机文件类型或归属异常"
+        }
+        return file
+    }
+
+    fun hasDisk(): Boolean {
+        if (!root.exists()) return false
+        validateDirectory()
+        return existing("root.img")?.length() == GuestImage.DISK_SIZE
+    }
+
+    private fun replace(name: String, writer: (RandomAccessFile) -> Unit) {
+        val part = File(root, "install.part")
+        existing(part.name)?.let { java.nio.file.Files.delete(it.toPath()) }
+        check(part.createNewFile())
+        try {
+            Os.chmod(part.path, 384) // 0600
+            RandomAccessFile(part, "rw").use { writer(it) }
+            Os.rename(part.path, File(root, name).path)
+        } finally {
+            if (part.exists()) part.delete()
+        }
+    }
+
+    fun prepare(memoryMiB: Int, progress: (String) -> Unit): File {
+        if (!root.exists()) Os.mkdir(root.path, 448) // 0700
+        validateDirectory()
+        val manifest = context.assets.open("guest/manifest.json").bufferedReader().use { it.readText() }
+        val image = GuestImage.parse(manifest)
+        val disk = existing("root.img")
+        check(disk == null || disk.length() == GuestImage.DISK_SIZE) { "已有磁盘损坏，未覆盖原文件" }
+        if (disk == null) {
+            check(root.usableSpace > 2L * 1024 * 1024 * 1024) { "请至少留出 2 GiB 空间" }
+        }
+        // Keep the matching kernel and modules for an existing persistent root.
+        val version = existing("boot.version")?.readText()
+        if (disk != null) {
+            check(!version.isNullOrBlank() && existing("kernel") != null && existing("initrd") != null) {
+                "已有系统缺少引导文件，磁盘已保留"
+            }
+        } else {
+            for (entry in image.files) {
+                if (entry.name == "root.img") {
+                    replace("boot.version") { it.write(image.kernelVersion.toByteArray()) }
+                }
+                var last = -1L
+                replace(entry.name) { output ->
+                    GZIPInputStream(context.assets.open("guest/${entry.name}.gz"), 128 * 1024).use { input ->
+                        unpackSparse(input, output, entry) { bytes ->
+                            val percent = bytes * 100 / entry.size
+                            if (percent != last) {
+                                last = percent
+                                progress("${entry.name} $percent")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        replace("vm.json") { it.write(image.config(root.path, memoryMiB).toByteArray()) }
+        return File(root, "vm.json")
+    }
+
+    fun delete() {
+        if (!root.exists()) return
+        validateDirectory()
+        for (name in generated) existing(name)?.let { java.nio.file.Files.delete(it.toPath()) }
+        java.nio.file.Files.delete(root.toPath())
+    }
+}

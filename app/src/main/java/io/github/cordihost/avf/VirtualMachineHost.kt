@@ -1,0 +1,183 @@
+package io.github.cordihost.avf
+
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Binder
+import android.os.ParcelFileDescriptor
+import android.os.Process
+import android.system.Os
+import android.system.OsConstants
+import androidx.annotation.Keep
+import io.github.cordihost.host.RuntimePolicy
+import java.io.File
+import java.util.Base64
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+import kotlin.system.exitProcess
+
+/** Constructed only by Shizuku v13+ with the client's package context. */
+@Keep
+class VirtualMachineHost @Keep constructor(private val context: Context) : IVirtualMachineHost.Stub() {
+    private val owner = context.applicationInfo.uid
+    private var active: GuestRun? = null
+
+    private fun enforceCaller() {
+        if (owner < 10000 || Binder.getCallingUid() != owner) throw SecurityException("无权访问虚拟机")
+        check(Process.myUid() == 2000 || Process.myUid() == 0)
+    }
+
+    override fun probe(): String {
+        enforceCaller()
+        if (!File(VM).canExecute()) return "MISSING"
+        if (Process.myUid() == 2000) {
+            val missing = listOf("MANAGE_VIRTUAL_MACHINE", "USE_CUSTOM_VIRTUAL_MACHINE").filter {
+                context.packageManager.checkPermission("android.permission.$it", "com.android.shell") !=
+                    PackageManager.PERMISSION_GRANTED
+            }
+            if (missing.isNotEmpty()) return "DENIED\n${missing.joinToString()}"
+        }
+        val child = ProcessBuilder(VM, "info").redirectErrorStream(true).start()
+        try {
+            val result = StringBuilder()
+            val reader = thread(isDaemon = true) {
+                runCatching {
+                    child.inputStream.bufferedReader().use { input ->
+                        val block = CharArray(2048)
+                        while (true) {
+                            val n = input.read(block)
+                            if (n < 0) break
+                            if (result.length < 16384) result.append(block, 0, n)
+                        }
+                    }
+                }
+            }
+            if (!child.waitFor(8, TimeUnit.SECONDS)) return "TIMEOUT"
+            reader.join(1000)
+            check(!reader.isAlive) { "读取 AVF 信息超时" }
+            return "${child.exitValue()}\n$result"
+        } finally {
+            if (child.isAlive) child.destroyForcibly()
+        }
+    }
+
+    @Synchronized
+    override fun start(instance: String, memoryMiB: Int, console: ParcelFileDescriptor) {
+        try {
+            enforceCaller()
+            require(memoryMiB in RuntimePolicy.memoryChoices)
+            check(active == null) { "已有虚拟机正在运行" }
+            val run = GuestRun(GuestStore(context, instance), memoryMiB, console)
+            active = run
+            thread(name = "avf-owner") {
+                try {
+                    run.boot()
+                } finally {
+                    synchronized(this@VirtualMachineHost) { active = null }
+                    run.close()
+                }
+            }
+        } catch (e: Exception) {
+            console.close()
+            throw e
+        }
+    }
+
+    @Synchronized
+    override fun stop() {
+        enforceCaller()
+        active?.cancel()
+    }
+
+    @Synchronized
+    override fun hasDisk(instance: String): Boolean {
+        enforceCaller()
+        return GuestStore(context, instance).hasDisk()
+    }
+
+    @Synchronized
+    override fun deleteDisk(instance: String) {
+        enforceCaller()
+        check(active == null) { "请先关闭虚拟机" }
+        GuestStore(context, instance).delete()
+    }
+
+    @Synchronized
+    override fun destroy() {
+        // Reserved Shizuku lifecycle transaction. Its sender is the broker.
+        val caller = Binder.getCallingUid()
+        if (caller != Process.myUid() && caller != owner) throw SecurityException()
+        active?.cancel()
+        exitProcess(0)
+    }
+
+    private class GuestRun(
+        val store: GuestStore,
+        val memoryMiB: Int,
+        val console: ParcelFileDescriptor
+    ) {
+        private val cancelled = AtomicBoolean(false)
+        @Volatile private var child: java.lang.Process? = null
+
+        fun cancel() {
+            cancelled.set(true)
+            child?.destroyForcibly()
+        }
+
+        fun close() {
+            cancel()
+            runCatching { Os.shutdown(console.fileDescriptor, OsConstants.SHUT_RDWR) }
+            console.close()
+        }
+
+        fun boot() {
+            val writer = ParcelFileDescriptor.AutoCloseOutputStream(
+                ParcelFileDescriptor.dup(console.fileDescriptor)
+            )
+            fun status(kind: String, text: String) {
+                check(!cancelled.get()) { "已取消" }
+                val body = Base64.getEncoder().encodeToString(text.toByteArray())
+                writer.write("CH1 $kind $body\n".toByteArray())
+            }
+            writer.use {
+                try {
+                    val config = store.prepare(memoryMiB) { status("PREP", it) }
+                    status("BOOT", "CordiHost")
+                    val process = ProcessBuilder(
+                        VM, "run", "--name", "CordiHost", "--cpu-topology", "match_host", config.path
+                    ).redirectErrorStream(true).start()
+                    child = process
+                    if (cancelled.get()) {
+                        process.destroyForcibly()
+                        return
+                    }
+                    thread(name = "avf-console-in", isDaemon = true) {
+                        runCatching {
+                            val peer = ParcelFileDescriptor.dup(console.fileDescriptor)
+                            ParcelFileDescriptor.AutoCloseInputStream(peer).use { input ->
+                                val bytes = ByteArray(16384)
+                                while (true) {
+                                    val n = input.read(bytes)
+                                    if (n < 0) break
+                                    process.outputStream.write(bytes, 0, n)
+                                    process.outputStream.flush()
+                                }
+                            }
+                        }
+                        if (process.isAlive) process.destroyForcibly()
+                    }
+                    // vm run holds the AVF binder for the lifetime of the VM.
+                    process.inputStream.use { input -> input.copyTo(writer, 32768) }
+                    val code = process.waitFor()
+                    if (code != 0) status("EXIT", code.toString())
+                } catch (e: Exception) {
+                    runCatching { status("FAIL", (e.message ?: "AVF 启动失败").take(512)) }
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val VM = "/apex/com.android.virt/bin/vm"
+    }
+}

@@ -1,0 +1,50 @@
+package io.github.cordihost.host
+
+enum class Access {
+    MISSING, OFFLINE, OUTDATED, NEEDS_CONSENT, REQUESTING, DENIED, GRANTED, ROOT_CONSENT, FAILED
+}
+
+enum class Capability {
+    UNCHECKED, CHECKING, WRONG_ABI, OLD_ANDROID, NO_IMAGE, NO_TOOL, NO_VM,
+    PROTECTED_ONLY, PERMISSION, UNAVAILABLE, CUSTOM_CANDIDATE
+}
+
+enum class Backend { AVF, NATIVE }
+enum class Preference { AUTO, AVF, NATIVE }
+enum class Phase { IDLE, PREPARING, BOOTING, ACTIVE, STOPPING, FAILED }
+
+data class Probe(val capability: Capability, val detail: String = "")
+
+object RuntimePolicy {
+    const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
+    val memoryChoices = listOf(1024, 1536, 2048, 3072, 4096)
+
+    fun shouldRequest(access: Access, foreground: Boolean, alreadyAsked: Boolean): Boolean =
+        foreground && !alreadyAsked && access == Access.NEEDS_CONSENT
+
+    fun decide(preference: Preference, access: Access, capability: Capability): Backend? {
+        val canAttempt = access == Access.GRANTED && capability == Capability.CUSTOM_CANDIDATE
+        return when (preference) {
+            Preference.AVF -> if (canAttempt) Backend.AVF else null
+            Preference.NATIVE -> Backend.NATIVE
+            Preference.AUTO -> when {
+                canAttempt -> Backend.AVF
+                access == Access.REQUESTING || capability == Capability.CHECKING -> null
+                else -> Backend.NATIVE
+            }
+        }
+    }
+
+    fun parseVmInfo(code: Int, output: String): Probe {
+        val lines = output.lineSequence().map { it.trim() }.toSet()
+        val state = when {
+            "VMs are not supported." in lines -> Capability.NO_VM
+            "Only protected VMs are supported." in lines -> Capability.PROTECTED_ONLY
+            code != 0 -> Capability.UNAVAILABLE
+            "Both protected and non-protected VMs are supported." in lines ||
+                "Only non-protected VMs are supported." in lines -> Capability.CUSTOM_CANDIDATE
+            else -> Capability.UNAVAILABLE
+        }
+        return Probe(state, output.trim().take(1400))
+    }
+}
