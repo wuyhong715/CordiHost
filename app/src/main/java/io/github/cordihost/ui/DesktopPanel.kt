@@ -140,7 +140,17 @@ internal fun DesktopPanel(
                     }, tint = if (input) Mint else TextMain)
                     if (host.activeFiles != null) {
                         FileAction(host.exchange, state.runId, host.activeFiles?.modern == true,
-                            if (state.workstation) ({ open(null); launch("share") }) else null)
+                            viewShare = if (state.workstation) ({ open(null); launch("share") }) else null,
+                            viewDocument = if (!state.desktopDocuments) null else { folder, file ->
+                                val viewer = host.openSharedDocument(state.runId, folder, file)
+                                if (viewer == null) {
+                                    Toast.makeText(context, "无法打开，请刷新文件列表后再试", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    open(null)
+                                    opening = viewer.id
+                                    surface?.requestFocus()
+                                }
+                            })
                     }
                     if (wide) {
                         if (state.workstation) IconAction(Glyph.Paste, "剪贴板", { open(DesktopSheet.CLIPBOARD) })

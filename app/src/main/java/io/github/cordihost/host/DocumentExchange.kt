@@ -17,6 +17,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+internal fun textFileName(input: String): String {
+    if (input.isBlank()) return "shared-" + System.currentTimeMillis() + ".txt"
+    val name = input.trim().let { if (it.endsWith(".txt", ignoreCase = true)) it else "$it.txt" }
+    SharedFile.checkName(name)
+    return name
+}
+
 internal data class ExchangeState(
     val folder: String = "",
     val cursor: String = "",
@@ -58,15 +65,16 @@ internal class DocumentExchange(
         if (sources.isNotEmpty()) importSelection(run, IncomingShare(sources, null), external = false)
     }
 
-    fun importIncoming(run: Long, incoming: IncomingShare) = importSelection(run, incoming, external = true)
+    fun importIncoming(run: Long, incoming: IncomingShare, textName: String = "") =
+        importSelection(run, incoming, external = true, textName = textName)
 
-    private fun importSelection(run: Long, selection: IncomingShare, external: Boolean): Boolean {
+    private fun importSelection(run: Long, selection: IncomingShare, external: Boolean, textName: String = ""): Boolean {
         val folder = if (external) "" else current.value.folder
         return launch(run, "正在导入", folder, show = external) { files, progress ->
             var path = ""
             val text = selection.text
             if (text != null) {
-                path = SharedFile.join(folder, "shared-" + System.currentTimeMillis() + ".txt")
+                path = SharedFile.join(folder, textFileName(textName))
                 files.put(path, text.byteInputStream(), progress)
             }
             for ((index, source) in selection.documents.withIndex()) {

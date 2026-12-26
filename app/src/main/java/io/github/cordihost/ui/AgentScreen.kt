@@ -187,11 +187,19 @@ internal fun RequestDialogs(
         val exchange by host.exchange.state.collectAsStateWithLifecycle()
         val ready = host.activeFiles != null
         val workspace = if (state.activeGuest) "Debian" else "本机"
+        var textName by rememberSaveable(share) { mutableStateOf("") }
+        val validName = textName.isBlank() || runCatching { textFileName(textName) }.isSuccess
         AlertDialog(onDismissRequest = consumed, title = { Text("导入其他应用的分享？") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(share.text?.let { "文本将保存为 .txt 文件\n\n" + it.take(250) }
                         ?: ("共 " + share.documents.size + " 个文件"))
+                    if (share.text != null) {
+                        OutlinedTextField(textName, { textName = it.take(256) },
+                            label = { Text("文件名（可选）") }, placeholder = { Text("留空自动命名") },
+                            singleLine = true, isError = !validName, modifier = Modifier.fillMaxWidth())
+                        if (!validName) Text("文件名无效或过长，请勿包含路径。", color = Alert)
+                    }
                     Hint(when {
                         exchange.working != null -> "请等待上一次文件操作结束。"
                         ready -> "导入到 $workspace 工作区的 ~/Share，不会执行文件或文本。"
@@ -204,11 +212,11 @@ internal fun RequestDialogs(
             confirmButton = {
                 TextButton({
                     if (!ready) host.start()
-                    else if (host.exchange.importIncoming(state.runId, share)) {
+                    else if (host.exchange.importIncoming(state.runId, share, textName)) {
                         consumed()
                         terminal()
                     }
-                }, enabled = (ready && exchange.working == null) || (!state.busy && state.selection != null)) {
+                }, enabled = validName && ((ready && exchange.working == null) || (!state.busy && state.selection != null))) {
                     Text(if (ready) "导入" else "启动环境")
                 }
             }

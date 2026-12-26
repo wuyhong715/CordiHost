@@ -20,6 +20,7 @@ import io.github.cordihost.terminal.GuestSession
 import io.github.cordihost.terminal.GuestNetwork
 import io.github.cordihost.terminal.LocalSession
 import io.github.cordihost.terminal.Session
+import io.github.cordihost.terminal.SharedFile
 import io.github.cordihost.terminal.SoftwareSession
 import io.github.cordihost.terminal.TerminalHistory
 import io.github.cordihost.terminal.TerminalTabs
@@ -598,6 +599,16 @@ class HostController(
 
     internal fun launchApp(id: String): Boolean =
         foreground && current.value.workstation && id in desktopApplications && display.input("APP", id)
+
+    internal fun openSharedDocument(run: Long, folder: String, file: SharedFile): DesktopViewer? {
+        val state = current.value
+        if (!foreground || state.runId != run || !state.desktopDocuments) return null
+        val page = exchange.state.value
+        if (page.working != null || page.folder != folder || file !in page.items) return null
+        val viewer = DesktopViewer.forFile(file) ?: return null
+        val path = runCatching { SharedFile.join(folder, file.name) }.getOrNull() ?: return null
+        return viewer.takeIf { display.input("OPENFILE", "${viewer.id} ${file.bytes} $path") }
+    }
 
     internal fun requestWindows() {
         if (foreground && current.value.workstation) display.input("WINDOWS")

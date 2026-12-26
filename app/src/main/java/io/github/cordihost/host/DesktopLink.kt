@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.os.SystemClock
 import io.github.cordihost.terminal.ConsoleCodec
 import io.github.cordihost.terminal.Packet
+import io.github.cordihost.terminal.SharedFile
 import java.nio.ByteBuffer
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
@@ -40,6 +41,23 @@ internal enum class DesktopMode(val width: Int, val height: Int) {
 }
 
 internal data class DesktopWindow(val id: Long, val title: String, val program: String, val active: Boolean)
+
+/** Only present a known viewer. Never auto-launch after importing a file. */
+internal enum class DesktopViewer(val id: String, val label: String) {
+    EDITOR("editor", "用 Mousepad 编辑"), IMAGES("images", "用 Ristretto 查看");
+
+    companion object {
+        fun forFile(file: SharedFile): DesktopViewer? {
+            if (file.directory) return null
+            return when (file.name.substringAfterLast('.', "").lowercase()) {
+                "txt", "md", "rst", "log", "json", "py", "sh", "toml", "yaml", "yml", "ini", "csv",
+                "xml", "html", "css", "js", "ts", "kt", "java", "c", "cpp", "h", "rs", "go" -> EDITOR
+                "png", "jpg", "jpeg", "gif", "bmp", "tiff", "tif" -> IMAGES
+                else -> null
+            }
+        }
+    }
+}
 
 internal fun decodeWindows(source: String): List<DesktopWindow> {
     val items = JSONArray(source)

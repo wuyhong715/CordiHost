@@ -49,6 +49,23 @@ class TransferTest(unittest.TestCase):
         self.send('FPUT', b'pending', error=True)
         self.assertEqual((self.path / 'pending').read_bytes(), b'original')
 
+    def test_desktop_document_checks_selection_without_touching_transfer(self):
+        self.send('FMKDIR', '照片'.encode())
+        name = "照片/-旅行 手记'.txt"
+        (self.path / name).write_bytes(b'hello')
+        (self.path / 'alias').symlink_to('照片')
+        (self.path / 'copy').symlink_to(name)
+        self.send('FGET', name.encode())
+        self.assertEqual(exchange.desktop_document(self.path, name, 5), str(self.path / name))
+        for source, size in [(name, 4), ('照片', 0), ('copy', 5), ('', 0), ('missing', 0),
+                             (name.replace('照片', 'alias'), 5), ('../outside', 5)]:
+            with self.assertRaises(ValueError):
+                exchange.desktop_document(self.path, source, size)
+        os.link(self.path / name, self.path / 'hardlink')
+        with self.assertRaises(ValueError):
+            exchange.desktop_document(self.path, name, 5)
+        self.assertEqual(self.send('FREAD'), b'hello')
+
     def test_invalid_names_and_non_regular_files(self):
         for name in [b'', b'.', b'..', b'/file', b'a/b', b'\\', b'\x00', b'\n', b'\xff', b'y' * 256]:
             self.send('FPUT', name, error=True)

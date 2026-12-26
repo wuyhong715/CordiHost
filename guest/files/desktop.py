@@ -19,7 +19,8 @@ import unicodedata
 MODES = ((1024, 640), (720, 1024), (800, 600), (1280, 800), (1600, 900), (1920, 1080),
          (720, 1200), (1440, 640))
 APPS = frozenset('files share editor images archive tasks calculator apps software terminal'.split())
-COMMANDS = (b'FRAME', b'VIEW', b'X', b'APP', b'WINDOWS', b'FOCUS', b'TEXT', b'SUBMIT', b'CLIPREAD')
+COMMANDS = (b'FRAME', b'VIEW', b'X', b'APP', b'WINDOWS', b'FOCUS', b'TEXT', b'SUBMIT', b'CLIPREAD', b'OPENFILE')
+VIEWERS = {b'editor': '/usr/bin/mousepad', b'images': '/usr/bin/ristretto'}
 CLIP_LIMIT = 8192
 DEVNULL = subprocess.DEVNULL
 
@@ -143,8 +144,9 @@ class ClipboardOwner(threading.Thread):
 
 
 class Desktop:
-    def __init__(self, emit):
+    def __init__(self, emit, document=None):
         self.emit = emit
+        self.document = document
         self.processes = []
         self.display = None
         self.capture = None
@@ -165,7 +167,8 @@ class Desktop:
     def handle(self, kind, payload):
         if kind not in COMMANDS:
             return False
-        if len(payload) > (CLIP_LIMIT if kind in (b'TEXT', b'SUBMIT') else 128):
+        limit = 4096 if kind == b'OPENFILE' else CLIP_LIMIT if kind in (b'TEXT', b'SUBMIT') else 128
+        if len(payload) > limit:
             return True
         with self.condition:
             if self.stopping.is_set():
@@ -225,6 +228,15 @@ class Desktop:
                 raise ValueError('未知的应用')
             self.open()
             self.spawn('/usr/local/bin/cordi-app', app)
+        elif kind == b'OPENFILE':
+            # A native toolbar choice is required. Never execute a shared
+            # document or ask the desktop to resolve an arbitrary association.
+            app, length, path = data.split(b' ', 2)
+            if app not in VIEWERS or not self.document or not length.isdigit():
+                raise ValueError('暂不支持该文件')
+            selected = self.document(path.decode(), int(length))
+            self.open()
+            self.spawn(VIEWERS[app], selected)
         elif not self.display:
             return
         elif kind == b'X':

@@ -4,6 +4,7 @@ import android.view.KeyEvent
 import io.github.cordihost.host.*
 import io.github.cordihost.terminal.ConsoleCodec
 import io.github.cordihost.terminal.Packet
+import io.github.cordihost.terminal.SharedFile
 import io.github.cordihost.ui.DesktopKeys
 import io.github.cordihost.ui.DesktopViewport
 import io.github.cordihost.ui.Pixel
@@ -16,6 +17,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DesktopTest {
+    @Test fun textSharedFromAndroidUsesAnOptionalLocalName() {
+        assertTrue(textFileName("").matches(Regex("shared-[0-9]+[.]txt")))
+        assertEquals("旅行手记.txt", textFileName(" 旅行手记 "))
+        assertEquals("N.TXT", textFileName("N.TXT"))
+        assertEquals("auto.sh.txt", textFileName("auto.sh"))
+        for (name in listOf("sub/note", "bad\u0000", "超".repeat(90), ".cordi-incoming-one")) {
+            assertThrows(IllegalArgumentException::class.java) { textFileName(name) }
+        }
+    }
+
+    @Test fun desktopViewersRequireNewGuestAndRecognizedDocuments() {
+        val legacy = HostState(backend = Backend.AVF, phase = Phase.ACTIVE, guestCapabilities = setOf("surface-v1"))
+        assertFalse(legacy.desktopDocuments)
+        val ready = legacy.copy(guestCapabilities = legacy.guestCapabilities + "document-v1")
+        assertTrue(ready.desktopDocuments)
+        assertFalse(ready.copy(phase = Phase.STOPPING).desktopDocuments)
+        assertFalse(ready.copy(backend = Backend.NATIVE).desktopDocuments)
+        assertEquals(DesktopViewer.EDITOR, DesktopViewer.forFile(SharedFile("文档 2026.Md", 3)))
+        assertEquals(DesktopViewer.IMAGES, DesktopViewer.forFile(SharedFile("-青岚.JPEG", 31)))
+        assertNull(DesktopViewer.forFile(SharedFile("目录.jpg", 0, true)))
+        assertNull(DesktopViewer.forFile(SharedFile("image.png.desktop", 92)))
+        assertNull(DesktopViewer.forFile(SharedFile("foo", 0)))
+    }
+
     @Test fun unchangedFramesReducePollingAndNewInputRestoresTheInteractiveRate() {
         val link = DesktopLink({ true }) { fail(it) }
         assertEquals(78L, link.interval(true))

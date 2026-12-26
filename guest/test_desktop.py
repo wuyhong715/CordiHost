@@ -3,6 +3,7 @@ from pathlib import Path
 import importlib.util
 import queue
 import unittest
+from unittest.mock import Mock
 
 
 spec = importlib.util.spec_from_file_location('workstation', Path(__file__).parent/'files/desktop.py')
@@ -41,6 +42,27 @@ class DisplayTest(unittest.TestCase):
         for w, h in desktop.MODES:
             self.assertLessEqual(w*h, 1920*1080)
             self.assertEqual(desktop.region([(0, 0, w, h)], w, h), (0, 0, w, h))
+
+    def test_shared_file_is_a_single_argument_to_a_fixed_viewer(self):
+        path = '笔记/- 今晚 $(date).txt'
+        absolute = '/home/cordi/Share/' + path
+        resolve = Mock(return_value=absolute)
+        d = desktop.Desktop(lambda *_: None, resolve)
+        try:
+            d.open = Mock()
+            d.spawn = Mock()
+            for bad in (b'terminal 0 demo', b'apps 0 demo', b'editor -1 example'):
+                with self.assertRaises(ValueError):
+                    d._dispatch(b'OPENFILE', bad)
+            self.assertFalse(d.spawn.called)
+            self.assertFalse(resolve.called)
+            d._dispatch(b'OPENFILE', b'editor 45 ' + path.encode())
+            resolve.assert_called_once_with(path, 45)
+            d.spawn.assert_called_once_with('/usr/bin/mousepad', absolute)
+            d._dispatch(b'OPENFILE', b'images 45 ' + path.encode())
+            d.spawn.assert_called_with('/usr/bin/ristretto', absolute)
+        finally:
+            d.close()
 
     def test_launch_ids_exist_in_image(self):
         script = (Path(__file__).parent/'files/cordi-app').read_text()

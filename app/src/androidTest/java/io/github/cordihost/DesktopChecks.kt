@@ -146,9 +146,29 @@ internal class DesktopChecks(
         frame(1440, 640)
         val share = checkNotNull(host.activeFiles)
         val file = "旅行手记.txt"
-        runBlocking { share.put(file, "draft".byteInputStream()) {} }
-        shell("LANG=zh_CN.UTF-8 LANGUAGE=zh_CN mousepad 'Share/$file' >/tmp/notes-log 2>&1 & echo NOTES-''OPEN",
-            "NOTES-OPEN")
+        val activity = compose.activity
+        val original = activity.intent
+        val incoming = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_SEND)
+            .setType("text/plain").putExtra(Intent.EXTRA_TEXT, "draft")
+        compose.runOnUiThread {
+            test.callActivityOnNewIntent(activity, incoming)
+            activity.intent = original
+        }
+        until("Android text import dialog", 10000) {
+            compose.onAllNodesWithText("导入").fetchSemanticsNodes().isNotEmpty()
+        }
+        val entry = compose.onNode(hasSetTextAction())
+        entry.performScrollTo().performTextReplacement("../note")
+        compose.onNodeWithText("导入").assertIsNotEnabled()
+        entry.performTextReplacement(file.removeSuffix(".txt"))
+        compose.onNodeWithText("导入").assertIsEnabled().performClick()
+        until("named Android text in Share", 15000) {
+            val status = host.exchange.state.value
+            status.working == null && status.items.any { it.name == file && it.bytes == 5L }
+        }
+        compose.onNodeWithContentDescription("更多操作 · $file").performScrollTo().performClick()
+        compose.onNodeWithText("用 Mousepad 编辑").performScrollTo().performClick()
+        surface().assertIsDisplayed()
         val editor = window("Mousepad")
         until("document loaded") {
             compose.runOnUiThread { host.requestWindows() }
@@ -207,6 +227,18 @@ internal class DesktopChecks(
         checkFileActions(file, expected)
     }
 
+    private fun showSharedFile(name: String) {
+        assertTrue(host.state.value.desktopDocuments)
+        assertFalse(host.state.value.bridgeEnabled)
+        button("文件交换")
+        val more = "更多操作 · $name"
+        until("desktop exchange lists the saved file", 15000) {
+            compose.onAllNodesWithContentDescription(more).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("在桌面查看共享目录").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription(more).performScrollTo().performClick()
+    }
+
     /** Inspect the chooser before Android starts any other application.
      * Both Android actions use the real text saved by Mousepad in Debian. */
     private fun checkFileActions(name: String, expected: String) {
@@ -221,13 +253,8 @@ internal class DesktopChecks(
         }
         test.addMonitor(monitor)
         try {
-            button("文件交换")
+            showSharedFile(name)
             val more = "更多操作 · $name"
-            until("desktop exchange lists the saved file", 15000) {
-                compose.onAllNodesWithContentDescription(more).fetchSemanticsNodes().isNotEmpty()
-            }
-            compose.onNodeWithText("在桌面查看共享目录").assertIsDisplayed()
-            compose.onNodeWithContentDescription(more).performScrollTo().performClick()
             captureRenderedScreen("desktop-file-copy.png")
             compose.onNodeWithText("取消").performClick()
             assertNull(chooser.get())

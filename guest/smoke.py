@@ -191,7 +191,7 @@ def verify_workstation():
 try:
     caps = receive(b'CAPS', 240).split()
     assert {b'share-v2', b'public-v1', b'preview-v1', b'agent-v1', b'grow-v1',
-            b'tabs-v1', b'surface-v1'}.issubset(caps)
+            b'tabs-v1', b'surface-v1', b'document-v1'}.issubset(caps)
     assert receive(b'HELLO') == b'debian-13 arm64 v1'
     send(b'SIZE', b'95 32')
     send(b'IN', b"printf 'guest=%s,%s,%s!\\n' \"$(id -un)\" \"$(uname -m)\" \"$(stty size)\"\r")

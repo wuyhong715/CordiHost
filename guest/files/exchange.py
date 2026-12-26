@@ -30,6 +30,24 @@ def parts(path):
     return names
 
 
+def desktop_document(root, path, expected):
+    """Validate a selection separately from in-progress console transfers."""
+    names = parts(path)
+    if not names or expected < 0:
+        raise ValueError('文件无效，请刷新')
+    source = Share(root)
+    try:
+        source.open(names[:-1])
+        info = os.stat(names[-1], dir_fd=source.directory, follow_symlinks=False)
+        if not source.allowed(info) or info.st_size != expected:
+            raise ValueError('文件已更改，请刷新')
+        return os.path.join(os.path.abspath(root), *names)
+    except OSError:
+        raise ValueError('文件已移动或无法访问，请刷新') from None
+    finally:
+        source.close()
+
+
 class Share:
     """Each operation walks below an owned directory, never an agent-supplied host path."""
 

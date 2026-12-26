@@ -23,12 +23,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.cordihost.host.DesktopViewer
 import io.github.cordihost.host.DocumentExchange
 import io.github.cordihost.host.FileActionKind
 import io.github.cordihost.terminal.SharedFile
 
 @Composable
-internal fun FileAction(exchange: DocumentExchange, run: Long, modern: Boolean, viewShare: (() -> Unit)? = null) {
+internal fun FileAction(
+    exchange: DocumentExchange, run: Long, modern: Boolean,
+    viewShare: (() -> Unit)? = null, viewDocument: ((String, SharedFile) -> Unit)? = null
+) {
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
     val data by exchange.state.collectAsStateWithLifecycle()
@@ -76,7 +80,12 @@ internal fun FileAction(exchange: DocumentExchange, run: Long, modern: Boolean, 
     val idle = data.working == null
     val chosen = selected
     if (chosen != null && idle && chosen in data.items) {
-        FileCopyDialog(chosen, data.folder, { selected = null }) { action ->
+        FileOptionsDialog(chosen, data.folder, { selected = null },
+            if (viewDocument == null) null else ({
+                selected = null
+                open = false
+                viewDocument(data.folder, chosen)
+            })) { action ->
             selected = null
             if (!exchange.offerCopy(run, chosen, data.folder, action)) {
                 Toast.makeText(context, "请刷新文件列表后再试", Toast.LENGTH_SHORT).show()
@@ -104,7 +113,7 @@ internal fun FileAction(exchange: DocumentExchange, run: Long, modern: Boolean, 
                         color = TextMain, fontFamily = FontFamily.Monospace)
                     if (idle) IconAction(Glyph.Refresh, "刷新文件", { exchange.refresh(run) })
                 }
-                Text("点文件保存到手机，点右侧更多可打开或分享副本。支持多选导入。",
+                Text("点文件保存到手机，点右侧更多可打开文件或分享副本。支持多选导入。",
                     color = Muted, fontSize = 14.sp, lineHeight = 21.sp)
                 Button(
                     onClick = { launchPicker { source.launch(arrayOf("*/*")) } },
@@ -181,19 +190,26 @@ internal fun FileAction(exchange: DocumentExchange, run: Long, modern: Boolean, 
 }
 
 @Composable
-private fun FileCopyDialog(
-    file: SharedFile, folder: String, dismiss: () -> Unit, choose: (FileActionKind) -> Unit
+private fun FileOptionsDialog(
+    file: SharedFile, folder: String, dismiss: () -> Unit, openDesktop: (() -> Unit)?,
+    choose: (FileActionKind) -> Unit
 ) {
     AlertDialog(
-        onDismissRequest = dismiss, title = { Text("交给手机应用") },
+        onDismissRequest = dismiss, title = { Text("文件操作") },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("~/Share/" + (if (folder.isEmpty()) "" else "$folder/") + file.name,
                     color = TextMain, fontFamily = FontFamily.Monospace)
-                Hint(Formatter.formatShortFileSize(LocalContext.current, file.bytes) +
-                    " · 将在手机缓存中生成副本。所选应用只能临时读取副本，原文件保持不变。")
-                Button({ choose(FileActionKind.OPEN) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                val viewer = DesktopViewer.forFile(file)
+                if (openDesktop != null && viewer != null) {
+                    Button(openDesktop, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(viewer.label) }
+                    Hint(if (viewer == DesktopViewer.EDITOR) "保存会改动 Linux 共享目录中的文件。" else "在 Linux 桌面查看原图。")
+                    HorizontalDivider(color = Line)
+                }
+                Hint("交给手机应用时会创建 " + Formatter.formatShortFileSize(LocalContext.current, file.bytes) +
+                    " 的缓存副本。所选应用只能临时读取副本。")
+                OutlinedButton({ choose(FileActionKind.OPEN) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Mark(Glyph.External, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("用手机应用打开")
