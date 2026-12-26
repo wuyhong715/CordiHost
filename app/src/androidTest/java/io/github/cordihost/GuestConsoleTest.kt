@@ -133,19 +133,22 @@ class GuestConsoleTest {
                 rendered.get() == "true"
             }
             captureRenderedScreen("linux.png")
-            compose.onNodeWithContentDescription("图形桌面").performClick()
             compose.runOnUiThread {
                 compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             }
             compose.waitUntil(15000) { context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE }
+            compose.onNodeWithContentDescription("图形桌面").performClick()
             compose.waitUntil(150000) {
-                host.desktop.value?.let { it.width == 1024 && it.height == 640 } == true ||
+                host.desktop.value?.let { it.width == 1440 && it.height == 640 } == true ||
                     host.state.value.desktopError != null
             }
             assertNotNull(host.state.value.desktopError, host.desktop.value)
             assertOutput(host, "until test -e /tmp/cordi-xterm-ready; do sleep 1; done; echo XTERM-''READY", "XTERM-READY")
             waitForDesktop(host)
-            compose.onNodeWithContentDescription("Linux 桌面").performTouchInput { click(center) }
+            compose.onNodeWithContentDescription("Linux 桌面").performTouchInput {
+                val scale = minOf(width / 1440f, height / 640f)
+                click(androidx.compose.ui.geometry.Offset(center.x - (720 - 512) * scale, center.y))
+            }
             assertOutput(host,
                 "python3 -c 'from Xlib import display; p=display.Display().screen().root.query_pointer(); print(\"xy\", round(p.root_x/10), round(p.root_y/10))'",
                 "xy 51 32")
@@ -161,16 +164,21 @@ class GuestConsoleTest {
             compose.waitForIdle()
             val desktop = compose.onNodeWithContentDescription("Linux 桌面").fetchSemanticsNode().boundsInWindow
             captureRenderedScreen("android-desktop.png") { screen -> hasCommandOutput(screen, desktop) }
-            compose.runOnUiThread {
-                compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            val desktopChecks = DesktopChecks(compose, host) { command, expected -> assertOutput(host, command, expected) }
+            try {
+                desktopChecks.checkPointerAndKeyboard()
+                desktopChecks.checkLauncher()
+            } catch (failure: Throwable) {
+                captureDiagnostic("desktop-debug.png")
+                throw failure
             }
-            compose.waitUntil(15000) { context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT }
-            compose.onNodeWithContentDescription("返回终端").performClick()
+            verifyDebianTabs(host)
             val preview = runCatching { verifyPreview(host) }
             preview.exceptionOrNull()?.let { android.util.Log.e("CordiCheck", "Preview failed", it) }
             verifyAndroidAgent(host)
             preview.getOrThrow()
             verifyTraffic()
+            desktopChecks.checkSoftwareInstall()
             compose.onNodeWithContentDescription("停止会话").performClick()
             compose.onNodeWithText("停止").performClick()
             compose.waitUntil(50000) { host.state.value.phase == Phase.IDLE && !machine.bound }
@@ -182,6 +190,30 @@ class GuestConsoleTest {
                 host.preference(Preference.AUTO)
             }
         }
+    }
+
+    private fun verifyDebianTabs(host: HostController) {
+        val original = host.terminal
+        compose.onNodeWithContentDescription("新建终端").performClick()
+        compose.waitUntil(12000) { host.tabs.value.items == listOf(1, 2) && host.tabs.value.selectedId == 2 }
+        assertNotSame(original, host.terminal)
+        assertOutput(host, "cd /tmp && test -t 0 && echo OTHER-''TTY", "OTHER-TTY")
+        compose.onNodeWithText("终端 1").performClick()
+        assertSame(original, host.terminal)
+        assertOutput(host, "test \"\$PWD\" = /home/cordi && echo SAME-''DIRECTORY", "SAME-DIRECTORY")
+        compose.onNodeWithText("终端 2").performClick()
+        assertOutput(host, "test \"\$PWD\" = /tmp && echo SECOND-''DIRECTORY", "SECOND-DIRECTORY")
+        compose.runOnUiThread { host.keys("exit\r") }
+        compose.waitUntil(10000) { host.tabs.value.items == listOf(1) && host.tabs.value.selectedId == 1 }
+        compose.runOnUiThread { host.keys("exit\r") }
+        compose.waitUntil(10000) { host.tabs.value.items.isEmpty() }
+        assertTrue(host.state.value.workstation)
+        compose.onNodeWithContentDescription("图形桌面").performClick()
+        compose.waitUntil(15000) { host.desktop.value != null }
+        compose.onNodeWithContentDescription("返回终端").performClick()
+        compose.onNodeWithText("打开新终端").performClick()
+        compose.waitUntil(12000) { host.tabs.value.items == listOf(3) && host.tabs.value.selectedId == 3 }
+        assertOutput(host, "test -s 'Share/旅行手记.txt' && echo REOPENED-''TTY", "REOPENED-TTY")
     }
 
     private fun verifyTcpDns(host: HostController) {
@@ -371,10 +403,10 @@ class GuestConsoleTest {
     // Both are already visible before input. Look for the next lines in the
     // guest bitmap and independently in the letterboxed Android screenshot.
     private fun hasCommandOutput(bitmap: Bitmap, bounds: Rect): Boolean {
-        val scale = minOf(bounds.width / 1024f, bounds.height / 640f)
-        val left = (bounds.center.x - 422f * scale).toInt()
+        val scale = minOf(bounds.width / 1440f, bounds.height / 640f)
+        val left = (bounds.center.x - 660f * scale).toInt()
         val top = (bounds.center.y - 132f * scale).toInt()
-        val width = (800 * scale).toInt()
+        val width = (620 * scale).toInt()
         val height = (88 * scale).toInt()
         if (left < 0 || top < 0 || width < 1 || height < 1 ||
             left + width > bitmap.width || top + height > bitmap.height) return false
@@ -394,12 +426,12 @@ class GuestConsoleTest {
             compose.mainClock.advanceTimeBy(210)
             SystemClock.sleep(180)
             val frame = host.desktop.value ?: continue
-            if (frame.width != 1024 || frame.height != 640 || frame === previous) continue
+            if (frame.width != 1440 || frame.height != 640 || frame === previous) continue
             previous = frame
             ready = if (afterInput) {
                 hasCommandOutput(frame, Rect(0f, 0f, frame.width.toFloat(), frame.height.toFloat()))
             } else {
-                frame.getPixels(region, 0, 800, 90, 95, 800, 160)
+                frame.getPixels(region, 0, 620, 60, 95, 620, 160)
                 region.count { Color.green(it) > 150 } > 250
             }
             if (ready) break

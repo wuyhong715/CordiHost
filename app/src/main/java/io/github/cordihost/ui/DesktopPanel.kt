@@ -48,9 +48,10 @@ internal fun DesktopPanel(state: HostState, host: HostController, back: () -> Un
         it.name == preferences.getString("mode", null)
     }) }
     var pad by remember { mutableStateOf(preferences.getBoolean("pad", false)) }
-    val portrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
-    val mode = if (state.workstation) selection ?: if (portrait) DesktopMode.PORTRAIT else DesktopMode.STANDARD
-        else DesktopMode.STANDARD
+    val config = LocalConfiguration.current
+    val portrait = config.orientation == Configuration.ORIENTATION_PORTRAIT
+    val mode = if (!state.workstation) DesktopMode.STANDARD else selection ?:
+        DesktopMode.automatic(config.screenWidthDp, config.screenHeightDp)
     val frame by host.desktop.collectAsStateWithLifecycle()
     val ready = frame?.let { mode.matches(it.width, it.height) } == true
     var surface by remember { mutableStateOf<DesktopSurface?>(null) }

@@ -17,11 +17,25 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 
 internal enum class DesktopMode(val width: Int, val height: Int) {
-    STANDARD(1024, 640), PORTRAIT(720, 1024), COMPACT(800, 600), WIDE(1280, 800),
+    PHONE(720, 1200), PANORAMA(1440, 640), STANDARD(1024, 640), PORTRAIT(720, 1024),
+    COMPACT(800, 600), WIDE(1280, 800),
     LARGE(1600, 900), FULL_HD(1920, 1080);
 
     val label get() = "$width × $height"
     fun matches(w: Int, h: Int) = width == w && height == h
+
+    companion object {
+        /** Use the Android window, which stays stable while an IME is shown. */
+        fun automatic(widthDp: Int, heightDp: Int): DesktopMode {
+            val ratio = widthDp.toFloat() / heightDp.coerceAtLeast(1)
+            return when {
+                ratio >= 1.9f -> PANORAMA
+                ratio >= 1f -> if (widthDp >= 1050) WIDE else STANDARD
+                ratio <= .53f -> PHONE
+                else -> PORTRAIT
+            }
+        }
+    }
 }
 
 internal data class DesktopWindow(val id: Long, val title: String, val program: String, val active: Boolean)

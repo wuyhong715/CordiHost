@@ -40,6 +40,34 @@ class DesktopApps(unittest.TestCase):
                 'geany\tinstalled\nkrita\tunpacked\nmeld\tconfig-files\n')):
             self.assertEqual(software.packages_installed(), {'geany'})
 
+    def test_repository_lookup_is_bounded_and_uses_literal_package_names(self):
+        listing = '\n'.join([f'test{i}' for i in range(60)] +
+                            ['test;id', 'test/', 'test+', 'unknown', 'test-', 'test0'])
+        with patch.object(subprocess, 'check_output', return_value=listing) as query:
+            matches = software.lookup('tes')
+            self.assertEqual(len(matches), 32)
+            self.assertTrue(all(p[4:].isdigit() for p in matches))
+            self.assertEqual(query.call_args.args[0][-2:], ['--', 'tes'])
+            for invalid in ['', '-', 'test;id', '/tmp/test', '*', '--option', 'a', 'x'*65]:
+                with self.assertRaises(ValueError):
+                    software.lookup(invalid)
+            query.assert_called_once()
+
+    def test_unlisted_installs_require_an_exact_archive_candidate(self):
+        with patch.object(subprocess, 'check_output', return_value='Package: tree\nFilename: pool/tree.deb\n'):
+            command, = software.transaction('source', 'tree')
+            self.assertEqual(command[-3:], ['install', '--', 'tree'])
+            self.assertIn('--no-remove', command)
+            for invalid in ['other', 'tree-', 'tree+', 'tree && echo', '--fix', 'tree=', '../tree.deb']:
+                with self.assertRaises(ValueError):
+                    software.transaction('source', invalid)
+            with self.assertRaises(ValueError):
+                software.transaction('remove', 'tree')
+        with patch.object(subprocess, 'check_output', return_value='Package: tree\n'):
+            with self.assertRaises(ValueError):
+                software.transaction('source', 'tree')
+        self.assertEqual(software.transaction('update', 'index'), [software.UPDATE])
+
     def test_transactions_are_scoped_to_optional_packages(self):
         for package in software.CATALOGUE:
             commands = software.transaction('install', package)

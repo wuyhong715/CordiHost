@@ -7,6 +7,11 @@ import android.graphics.Color
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.cordihost.avf.GuestStore
 import io.github.cordihost.host.*
@@ -83,6 +88,8 @@ class SoftwareSessionTest {
                 host.diskSize(4)
                 host.networkMode(NetworkMode.OFFLINE)
             }
+            compose.waitForIdle()
+            captureRenderedScreen("software-home.png")
             boot()
             shell(". /etc/os-release && test -t 0 && printf '%s/%s %s %s:%s CPUs=%s %s %s\\n' " +
                 "\"\$ID\" \"\$VERSION_ID\" \"$(uname -m)\" \"$(id -un)\" \"$(id -u)\" " +
@@ -95,7 +102,14 @@ class SoftwareSessionTest {
             desktopEvidence()
             shutdown()
 
-            boot()
+            compose.waitForIdle()
+            if (compose.onAllNodesWithContentDescription("返回工作区").fetchSemanticsNodes().isNotEmpty()) {
+                compose.onNodeWithContentDescription("返回工作区").performClick()
+            }
+            boot(desktop = true)
+            compose.waitUntil(20000) {
+                compose.onAllNodesWithContentDescription("桌面输入").fetchSemanticsNodes().isNotEmpty()
+            }
             // The marker is absent from this command and from the new PTY's
             // history. /tmp is a fresh tmpfs, while HOME is on the same ext4.
             shell("test ! -e /tmp/first-boot && cat ~/persistent.txt", Regex.fromLiteral(marker))
@@ -112,10 +126,10 @@ class SoftwareSessionTest {
         }
     }
 
-    private fun boot() {
+    private fun boot(desktop: Boolean = false) {
         val run = host.state.value.runId
         assertEquals(Backend.SOFTWARE, host.state.value.selection)
-        compose.runOnUiThread { host.start() }
+        compose.onNodeWithText(if (desktop) "启动桌面" else "启动到终端").performScrollTo().performClick()
         assertEquals(run + 1, host.state.value.runId)
         await("Debian boot", 625000) { host.state.value.phase == Phase.ACTIVE }
         val state = host.state.value
@@ -173,6 +187,8 @@ class SoftwareSessionTest {
     }
 
     private fun desktopEvidence() {
+        compose.onNodeWithContentDescription("图形桌面").performClick()
+        compose.waitForIdle()
         await("XTerm and initial desktop frame", 180000, 1200) {
             if (host.desktop.value != null && host.windows.value.any { it.program.equals("XTerm", true) }) true
             else {
@@ -199,6 +215,8 @@ class SoftwareSessionTest {
             }
         }
         val frame = checkNotNull(host.desktop.value)
+        compose.waitForIdle()
+        captureRenderedScreen("software-device.png")
         context.openFileOutput("software-desktop.png", Context.MODE_PRIVATE).use {
             assertTrue(frame.compress(Bitmap.CompressFormat.PNG, 100, it))
         }
@@ -213,15 +231,17 @@ class SoftwareSessionTest {
         return pixels
     }
 
-    // A repaint must be larger than the blinking cursor. Accept both dark and
-    // light GTK themes, while rejecting a solid screen or blank decoder frame.
+    // A window appearing in EWMH can precede GTK painting its contents by
+    // several seconds. Also require the blue folder icons in our image.
     private fun painted(before: IntArray, after: IntArray): Boolean {
         val changed = after.indices.count { i ->
             kotlin.math.abs(Color.red(after[i]) - Color.red(before[i])) +
                 kotlin.math.abs(Color.green(after[i]) - Color.green(before[i])) +
                 kotlin.math.abs(Color.blue(after[i]) - Color.blue(before[i])) > 30
         }
-        return changed > after.size / 30 && after.maxOf { Color.green(it) } - after.minOf { Color.green(it) } > 80
+        val folders = after.count { Color.blue(it) > 210 && Color.green(it) > 125 &&
+            Color.blue(it) - Color.red(it) > 50 }
+        return changed > after.size / 30 && folders > 15
     }
 
     private fun await(label: String, timeout: Long, interval: Long = 200, ready: () -> Boolean) {

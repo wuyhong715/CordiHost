@@ -16,7 +16,8 @@ import threading
 import time
 import unicodedata
 
-MODES = ((1024, 640), (720, 1024), (800, 600), (1280, 800), (1600, 900), (1920, 1080))
+MODES = ((1024, 640), (720, 1024), (800, 600), (1280, 800), (1600, 900), (1920, 1080),
+         (720, 1200), (1440, 640))
 APPS = frozenset('files share editor images archive tasks calculator apps software terminal'.split())
 COMMANDS = (b'FRAME', b'VIEW', b'X', b'APP', b'WINDOWS', b'FOCUS', b'TEXT', b'SUBMIT', b'CLIPREAD')
 CLIP_LIMIT = 8192
@@ -258,6 +259,7 @@ class Desktop:
 
     def resize(self, mode):
         w, h = mode
+        running = bool(self.registered)
         name = f'{w}x{h}'
         if mode not in self.registered:
             # Xvfb implements RandR but only advertises the initial mode.
@@ -274,9 +276,42 @@ class Desktop:
         self.mode = mode
         self.painted = False
         self.waiting = time.monotonic()
-        if self.registered and hasattr(self, 'background') and self.background.poll() is None:
-            self.spawn('icewmbg', '--restart')
+        if running:
             self._fit_windows(w, h)
+        self._wallpaper(w, h)
+
+    def _wallpaper(self, width, height):
+        # Install a pixmap of this exact size. With a persistent icewmbg the
+        # old root pixmap can instead be tiled after a live RandR rotation.
+        from PIL import Image, ImageOps
+        from Xlib import X
+        try:
+            with Image.open(os.path.expanduser('~/.icewm/themes/Cordi/wall.png')) as source:
+                if source.width * source.height > 16000000:
+                    raise ValueError('background too large')
+                picture = ImageOps.fit(source.convert('RGB'), (width, height),
+                                       method=Image.Resampling.BILINEAR, centering=(0.68, 0.5))
+        except (OSError, ValueError, Image.DecompressionBombError):
+            self.root.change_attributes(background_pixel=0x122a36)
+            self.root.clear_area()
+            return
+        surface = self.root.create_pixmap(width, height, 24)
+        gc = surface.create_gc()
+        try:
+            stride = width * 4
+            pixels = picture.tobytes('raw', 'BGRX')
+            rows = (240 * 1024) // stride  # stay below a core X11 request
+            for y in range(0, height, rows):
+                end = min(y + rows, height)
+                surface.put_image(gc, 0, y, width, end-y, X.ZPixmap, 24, 0,
+                                  pixels[y*stride:end*stride])
+            self.root.change_attributes(background_pixmap=surface)
+            self.root.clear_area()
+            self.display.sync()
+        finally:
+            gc.free()
+            # The server retains the root's reference until the next resize.
+            surface.free()
 
     def _fit_windows(self, width, height):
         # IceWM already moves maximized windows and the taskbar. Some
@@ -290,12 +325,12 @@ class Desktop:
                 state = win.get_property(atom('_NET_WM_STATE'), X.AnyPropertyType, 0, 32)
                 if state and maximized.intersection(state.value):
                     continue
-                bounds = win.get_geometry()
-                pos = self.root.translate_coords(win, 0, 0)
-                w, h = min(width-12, bounds.width), min(height-90, bounds.height)
-                x = max(0, min(pos.x-2, width-w-6))
-                y = max(0, min(pos.y-38, height-h-84))
-                if (bounds.width, bounds.height) != (w, h) or pos.x+w > width or pos.y+h > height-42:
+                left, top, old_w, old_h = item['bounds']
+                w, h = min(width-12, old_w), min(height-90, old_h)
+                x = max(0, min(left-2, width-w-6))
+                y = max(0, min(top-38, height-h-84))
+                if ((old_w, old_h) != (w, h) or left+w > width-2 or
+                        top+h > height-42 or left < 2 or top < 38):
                     self.run('wmctrl', '-ir', hex(item['id']), '-e', f'0,{x},{y},{w},{h}')
             except (error.XError, subprocess.SubprocessError):
                 continue  # The application may have closed during resize.
@@ -330,9 +365,8 @@ class Desktop:
             if os.path.isfile(resources):
                 self.run('xrdb', '-nocpp', '-merge', resources)
             self.spawn('icewm')
-            self.background = self.spawn('icewmbg', '--image=' + os.path.expanduser('~/.icewm/themes/Cordi/wall.png'))
             # The main graphical shell is independent of the PTY tabs.
-            geometry = '62x21+12+58' if self.mode[0] <= 800 else '72x21+78+58'
+            geometry = '62x21+12+58' if self.mode[0] <= 800 else '66x20+50+58'
             self.spawn('xterm', '-geometry', geometry, '-fa', 'DejaVu Sans Mono', '-fs', '13',
                        '-fg', '#e7faf4', '-bg', '#10202a', '-title', 'CordiHost  /  Debian')
         except Exception:
@@ -428,7 +462,10 @@ class Desktop:
                     label = clean_title(title.decode('utf-8', 'replace') if title else win.get_wm_name() or '')
                     if label:
                         cls = (win.get_wm_class() or ('', ''))[-1]
+                        pos = self.root.translate_coords(win, 0, 0)
+                        size = win.get_geometry()
                         items.append(dict(id=wid, title=label, program=clean_title(cls)[:48],
+                                          bounds=[pos.x, pos.y, size.width, size.height],
                                           active=bool(active and active[0] == wid)))
                 except Exception:
                     continue  # Window disappeared between the two queries.

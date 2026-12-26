@@ -81,15 +81,45 @@ def windows_until(predicate, timeout=80):
         time.sleep(0.4)
 
 
-def capture(name, size):
-    send(b'FRAME', b'force')
-    data = receive(b'JPEG', 60)
-    assert data
-    im = Image.open(BytesIO(data))
-    assert im.size == size, (name, im.size)
-    assert ImageStat.Stat(im).stddev[0] > 5
+def capture(name, size, ready=None):
+    # Expect the GTK client area to be painted, not just an X11 title bar.
+    end = time.monotonic() + 60
+    while True:
+        send(b'FRAME', b'force')
+        data = receive(b'JPEG', 60)
+        assert data
+        im = Image.open(BytesIO(data))
+        assert im.size == size, (name, im.size)
+        assert ImageStat.Stat(im).stddev[0] > 5
+        if ready is None or ready(im):
+            break
+        if time.monotonic() > end:
+            im.save(out / (name+'-pending.png'))
+            raise AssertionError(name+' did not finish rendering')
+        time.sleep(1)
     im.save(out / (name+'.png'))
     print('Captured', name, im.size, flush=True)
+
+
+def fits(win, width, height):
+    x, y, w, h = win['bounds']
+    return 0 <= x < x+w <= width and 0 <= y < y+h <= height-38
+
+
+def blue_folders(im):
+    return sum(1 for r, g, b in im.resize((240, 160)).getdata()
+               if b > 215 and g > 140 and b-r > 50) > 85
+
+
+def painted_image(im):
+    # The middle of the opened landscape contains the lake and mountains.
+    part = im.crop((350, 240, 930, 690)).resize((160, 100))
+    return sum(1 for r, g, b in part.getdata() if g-r > 25 and g > 65) > 4800
+
+
+def install_buttons(im):
+    return sum(1 for r, g, b in im.resize((240, 160)).getdata()
+               if g > 200 and 150 < b < 225 and 85 < r < 170 and g-r > 65) > 145
 
 
 def verify_workstation():
@@ -114,16 +144,18 @@ def verify_workstation():
         ('tasks', 'taskmanager'), ('software', 'cordisoftware')
     ]:
         send(b'APP', app.encode())
-        win = windows_until(lambda w: match in w['program'].lower())
+        win = windows_until(lambda w: match in w['program'].lower() and w['active'], 160)
         print('GUI', app, win['program'], flush=True)
-        time.sleep(1.5)
-        capture('app-'+app, (1280, 800))
+        time.sleep(4)
+        capture('app-'+app, (1280, 800), {'files': blue_folders, 'images': painted_image,
+                                         'software': install_buttons}.get(app))
         if app == 'files':
             send(b'VIEW', b'720 1024')
-            time.sleep(1)
-            capture('portrait', (720, 1024))
-            windows_until(lambda w: w['id'] == win['id'])
+            for wid in (win['id'], xterm['id']):
+                windows_until(lambda w: w['id'] == wid and fits(w, 720, 1024))
+            capture('portrait', (720, 1024), blue_folders)
             send(b'VIEW', b'1280 800')
+            windows_until(lambda w: w['id'] == win['id'] and fits(w, 1280, 800))
     send(b'FOCUS', str(xterm['id']).encode())
     windows_until(lambda w: w['active'] and w['id'] == xterm['id'])
     time.sleep(1)

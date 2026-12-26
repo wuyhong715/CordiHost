@@ -47,6 +47,14 @@ class DesktopTest {
         assertEquals(1f, v.zoom, 0f)
     }
 
+    @Test fun longPhonesUseTheAvailableWidthInBothOrientations() {
+        assertEquals(DesktopMode.PHONE, DesktopMode.automatic(411, 914))
+        assertEquals(DesktopMode.PANORAMA, DesktopMode.automatic(914, 411))
+        assertEquals(DesktopMode.PORTRAIT, DesktopMode.automatic(700, 1000))
+        assertEquals(DesktopMode.STANDARD, DesktopMode.automatic(916, 700))
+        assertEquals(DesktopMode.WIDE, DesktopMode.automatic(1280, 840))
+    }
+
     @Test fun allSizesRoundTripForBothInputDevices() {
         for (mode in DesktopMode.entries) {
             for (area in listOf(411 to 780, 2000 to 1136, 873 to 340, 480 to 130)) {

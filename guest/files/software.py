@@ -1,10 +1,14 @@
 #!/usr/bin/python3 -I
 """GTK catalogue of optional packages, with APT transactions in a visible XTerm."""
+import re
 import subprocess
 import sys
+import threading
+from pathlib import Path
 
 
-# Exact Debian package names. Search text only filters these rows.
+# Curated desktop programs. Other packages are installed only by exact
+# name from a successfully loaded local APT index, never by a shell command.
 CATALOGUE = {
     'firefox-esr': ('Firefox ESR', '浏览器', 'Fx', 'orange'),
     'geany': ('Geany', '代码编辑与构建', 'Ge', 'mint'),
@@ -21,8 +25,34 @@ CATALOGUE = {
     'baobab': ('Baobab', '磁盘用量分析', 'Ba', 'blue'),
 }
 
-LABELS = {'install': '安装', 'remove': '移除'}
+LABELS = {'install': '安装', 'remove': '移除', 'source': '安装', 'update': '更新索引'}
 PROGRAM = '/usr/local/bin/cordi-software'
+APT = ['/usr/bin/sudo', '-n', '/usr/bin/apt-get']
+UPDATE = APT + ['-o', 'APT::Update::Error-Mode=any', 'update']
+SAFE_NAME = re.compile(r'[a-z0-9][a-z0-9+.-]{0,126}[a-z0-9]')
+
+
+def has_indexes():
+    return any(Path('/var/lib/apt/lists').glob('*_binary-arm64_Packages*'))
+
+
+def lookup(prefix):
+    if not re.fullmatch(r'[a-z0-9][a-z0-9+.-]{1,63}', prefix):
+        raise ValueError('请输入至少两个字符的 Debian 包名前缀')
+    listing = subprocess.check_output(['/usr/bin/apt-cache', 'pkgnames', '--', prefix],
+                                      text=True, timeout=75)
+    package_names = sorted({p for p in listing.splitlines() if p.startswith(prefix) and SAFE_NAME.fullmatch(p)})
+    return package_names[:32]
+
+
+def check_candidate(package):
+    if not SAFE_NAME.fullmatch(package):
+        raise ValueError('无效的包名')
+    info = subprocess.check_output(['/usr/bin/apt-cache', 'show', '--no-all-versions', '--', package],
+                                   timeout=75, text=True)
+    if 'Package: ' + package not in info.splitlines() or not any(
+            line.startswith('Filename: ') for line in info.splitlines()):
+        raise ValueError('未找到可安装的软件，请先更新索引')
 
 
 def packages_installed():
@@ -34,31 +64,33 @@ def packages_installed():
 
 
 def transaction(action, package):
-    if package not in CATALOGUE or action not in LABELS:
+    if action == 'update' and package == 'index':
+        return [UPDATE]
+    if action == 'source':
+        check_candidate(package)
+        return [APT + ['--no-install-recommends', '--no-remove', 'install', '--', package]]
+    if package not in CATALOGUE or action not in ('install', 'remove'):
         raise ValueError('未识别的软件或操作')
     if action == 'remove':
         # dpkg refuses if another package needs this one. No autoremove.
         return [['/usr/bin/sudo', '-n', '/usr/bin/dpkg', '--remove', package]]
-    apt = ['/usr/bin/sudo', '-n', '/usr/bin/apt-get']
     return [
-        apt + ['-o', 'APT::Update::Error-Mode=any', 'update'],
-        apt + ['--no-install-recommends', '--no-remove', 'install', package],
+        UPDATE, APT + ['--no-install-recommends', '--no-remove', 'install', package],
     ]
 
 
 def run_transaction(action, package):
-    commands = transaction(action, package)
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
+    if not sys.stdin.isatty() or not sys.stdout.isatty() or action not in LABELS:
         return 2
     print(f'\n  Debian   /   {LABELS[action]} {package}\n', flush=True)
-    if action == 'install':
-        print('正在更新 Debian 索引。若 APT 询问是否继续，请确认所需容量和依赖。', flush=True)
+    if action != 'remove':
+        print('请耐心等待。若 APT 询问是否继续，请确认所需容量和依赖。', flush=True)
     success = False
     try:
-        for command in commands:
+        for command in transaction(action, package):
             subprocess.run(command, check=True)
-        success = (package in packages_installed()) == (action == 'install')
-    except (OSError, subprocess.SubprocessError) as error:
+        success = action == 'update' or (package in packages_installed()) == (action != 'remove')
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f'\n操作未完成 · {error}', file=sys.stderr)
     print('\n操作完成' if success else '\n未能完成，请查看上方的详细原因。')
     input('按回车返回软件中心 ')
@@ -136,9 +168,22 @@ def show():
     search = Gtk.SearchEntry(placeholder_text='搜索精选软件、包名或用途')
     search.set_size_request(180, 40)
     tools.pack_start(search, True, True, 0)
+    sources = Gtk.ToggleButton(label='软件源')
+    tools.pack_start(sources, False, False, 0)
     selected = Gtk.ToggleButton(label='仅已安装')
     tools.pack_end(selected, False, False, 0)
     content.pack_start(tools, False, False, 0)
+
+    source_bar = Gtk.Box(spacing=8)
+    source_bar.set_no_show_all(True)
+    source_bar.pack_start(label('按包名前缀，最多显示 32 项', 'hint'), True, True, 0)
+    update = Gtk.Button(label='更新索引')
+    find = Gtk.Button(label='查找')
+    source_bar.pack_end(find, False, False, 0)
+    source_bar.pack_end(update, False, False, 0)
+    content.pack_start(source_bar, False, False, 0)
+    for child in source_bar.get_children():
+        child.show()
 
     scroller = Gtk.ScrolledWindow()
     scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -149,18 +194,45 @@ def show():
     message = label('', 'notice')
     message.set_line_wrap(True)
     content.pack_end(message, False, False, 0)
-    ready = '在「应用程序查找器」打开已装应用。更多软件可在终端用 apt 安装。'
+    ready = '在「所有应用」中启动已装程序，切换「软件源」查找更多软件。'
 
     installed = set()
     entries = {}
+    results = {}
+    busy = False
 
     def filter_list(*_):
         total = 0
+        from_apt = sources.get_active()
+        term = search.get_text().strip().lower()
         for package, (row, _) in entries.items():
-            match = visible(package, search.get_text(), selected.get_active(), installed)
+            match = not from_apt and visible(package, term, selected.get_active(), installed)
+            row.set_visible(match)
+            total += match
+        for package, (row, _) in results.items():
+            match = from_apt and package.startswith(term) and (not selected.get_active() or package in installed)
             row.set_visible(match)
             total += match
         count.set_text(f'{total} 款' if total else '没有匹配的软件')
+
+    def idle(value):
+        nonlocal busy
+        busy = not value
+        for widget in (rows, source_bar, tools):
+            widget.set_sensitive(value)
+
+    def mode_changed(*_):
+        enabled = sources.get_active()
+        source_bar.set_visible(enabled)
+        search.set_placeholder_text('输入包名前缀，如 tree' if enabled else '搜索精选软件、包名或用途')
+        message.set_text(ready if not enabled else source_hint())
+        filter_list()
+        search.grab_focus()
+
+    def source_hint():
+        if not has_indexes():
+            return '首次使用请点「更新索引」，完成后再按包名查找。'
+        return '来自当前系统的 APT 索引。请核对包名与依赖，按名称卸载请使用终端。'
 
     def refresh():
         try:
@@ -171,26 +243,37 @@ def show():
             return
         installed.clear()
         installed.update(known)
-        for package, (_, button) in entries.items():
-            present = package in installed
-            style = button.get_style_context()
-            style.remove_class('install' if present else 'remove')
-            style.add_class('remove' if present else 'install')
-            button.set_label('移除' if present else '安装')
+        for listing in (entries, results):
+            for package, (_, button) in listing.items():
+                present = package in installed
+                fixed = package in CATALOGUE
+                style = button.get_style_context()
+                style.remove_class('install' if present else 'remove')
+                if fixed or not present:
+                    style.add_class('remove' if present else 'install')
+                button.set_label(('移除' if fixed else '已安装') if present else '安装')
+                button.set_sensitive(fixed or not present)
         filter_list()
-        rows.set_sensitive(True)
-        message.set_text(ready)
+        idle(True)
+        message.set_text(source_hint() if sources.get_active() else ready)
 
-    def apply(_, package):
-        action = 'remove' if package in installed else 'install'
-        title = CATALOGUE[package][0]
+    def apply(_, package, index=False):
+        if busy:
+            return
+        action = 'update' if index else ('remove' if package in installed else
+                                         'install' if package in CATALOGUE else 'source')
+        title = 'Debian' if index else CATALOGUE[package][0] if package in CATALOGUE else package
+        if action == 'remove' and package not in CATALOGUE:
+            return
+        heading = '更新软件源索引？' if index else f'{LABELS[action]} {title}？'
         dialog = Gtk.MessageDialog(
             transient_for=window, modal=True, message_type=Gtk.MessageType.QUESTION,
-            text=f'{LABELS[action]} {title}？')
-        explain = ('将通过手机网络更新索引并下载软件和依赖。请为虚拟磁盘和手机保留空间。'
-                   if action == 'install' else
-                   '请先保存文件并退出应用。只请求移除这个软件包，保留依赖。')
-        dialog.format_secondary_text(f'Debian 软件包  {package}\n\n{explain}\n\n进度会显示在新终端中，请勿中途关机。')
+            text=heading)
+        explain = ('通过手机网络获取当前 APT 软件源的包名和版本。' if index else
+                   '请先保存文件并退出应用。只请求移除这个软件包，保留依赖。' if action == 'remove' else
+                   '将通过手机网络下载软件和依赖。请为虚拟磁盘和手机保留空间。')
+        details = '' if index else f'Debian 软件包  {package}\n\n'
+        dialog.format_secondary_text(f'{details}{explain}\n\n进度会显示在新终端中，请勿中途关机。')
         dialog.add_button('取消', Gtk.ResponseType.CANCEL)
         dialog.add_button(LABELS[action], Gtk.ResponseType.OK)
         dialog.set_default_response(Gtk.ResponseType.CANCEL)
@@ -206,20 +289,23 @@ def show():
         except OSError as error:
             message.set_text(f'无法打开终端 · {error}')
             return
-        rows.set_sensitive(False)
+        idle(False)
         message.set_text(f'正在{LABELS[action]} {title}，请在新终端中查看。')
 
         def check():
             if process.poll() is None:
                 return True
             refresh()
-            if (package in installed) != (action == 'install'):
+            if index:
+                message.set_text('索引已更新。' if process.returncode == 0 and has_indexes()
+                                 else '请检查网络和软件源，未能确认更新。')
+            elif (package in installed) != (action != 'remove'):
                 message.set_text(f'{title} 的安装状态未更改，请检查网络、剩余空间或依赖。')
             return False
 
         GLib.timeout_add(450, check)
 
-    for package, (title, description, short, colour) in CATALOGUE.items():
+    def add(package, title, description, short, colour):
         row = Gtk.Box(spacing=12)
         icon = label(short, 'icon', .5)
         icon.get_style_context().add_class('badge')
@@ -238,9 +324,47 @@ def show():
         button.connect('clicked', apply, package)
         row.pack_end(button, False, False, 0)
         rows.pack_start(row, False, False, 0)
-        entries[package] = row, button
+        row.show_all()
+        return row, button
+
+    for package, entry in CATALOGUE.items():
+        entries[package] = add(package, *entry)
+
+    def finish_lookup(packages, error):
+        for row, _ in results.values():
+            row.destroy()
+        results.clear()
+        for name in packages:
+            results[name] = add(name, *CATALOGUE.get(name, (name, 'APT', name[:2].upper(), 'blue')))
+        refresh()
+        if error:
+            message.set_text(error)
+        elif not packages:
+            message.set_text('未找到匹配的可安装包。可更新索引或换一个包名前缀。')
+        return GLib.SOURCE_REMOVE
+
+    def query(*_):
+        if busy or not sources.get_active():
+            return
+        if not has_indexes():
+            message.set_text(source_hint())
+            return
+        prefix = search.get_text().strip().lower()
+        idle(False)
+        message.set_text('正在查询本地 APT 索引…')
+
+        def job():
+            try:
+                GLib.idle_add(finish_lookup, lookup(prefix), None)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                GLib.idle_add(finish_lookup, [], str(error))
+        threading.Thread(target=job, daemon=True).start()
 
     search.connect('search-changed', filter_list)
+    search.connect('activate', query)
+    sources.connect('toggled', mode_changed)
+    find.connect('clicked', query)
+    update.connect('clicked', apply, 'index', True)
     selected.connect('toggled', filter_list)
     window.show_all()
     search.grab_focus()

@@ -1,0 +1,285 @@
+package io.github.cordihost
+
+import android.content.ClipboardManager
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.SystemClock
+import android.util.Log
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.AndroidComposeTestRule
+import androidx.test.platform.app.InstrumentationRegistry
+import io.github.cordihost.host.*
+import java.io.ByteArrayOutputStream
+import java.util.Base64
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+
+/** End-to-end Android input and rendering checks against the ARM desktop. */
+internal class DesktopChecks(
+    private val compose: AndroidComposeTestRule<*, MainActivity>,
+    private val host: HostController,
+    private val shell: (String, String) -> Unit
+) {
+    private val test = InstrumentationRegistry.getInstrumentation()
+    private val context get() = test.targetContext
+    private fun surface() = compose.onNodeWithContentDescription("Linux 桌面")
+    private fun button(label: String) = compose.onNodeWithContentDescription(label).performClick()
+
+    private fun until(label: String, timeout: Long = 90000, condition: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + timeout
+        while (SystemClock.elapsedRealtime() < end) {
+            compose.mainClock.advanceTimeBy(210)
+            if (condition()) {
+                Log.i("CordiCheck", "Desktop confirmed $label")
+                return
+            }
+            SystemClock.sleep(240)
+        }
+        fail("No $label, ${host.state.value.desktopError}, windows=${host.windows.value.map { it.program }}")
+    }
+
+    private fun window(program: String, id: Long? = null): DesktopWindow {
+        var found: DesktopWindow? = null
+        until("active $program", 150000) {
+            compose.runOnUiThread { host.requestWindows() }
+            found = host.windows.value.firstOrNull {
+                it.active && it.program.contains(program, true) && (id == null || it.id == id)
+            }
+            found != null
+        }
+        return checkNotNull(found)
+    }
+
+    private fun frame(width: Int, height: Int) {
+        until("$width x $height") { host.desktop.value?.let { it.width == width && it.height == height } == true }
+        compose.waitForIdle()
+        surface().assertIsDisplayed()
+    }
+
+    private fun repaint() {
+        val previous = host.desktop.value
+        compose.runOnUiThread { host.requestFrame(true) }
+        until("frame update") { host.desktop.value != null && host.desktop.value !== previous }
+    }
+
+    private fun key(code: Int, ctrl: Boolean = false) {
+        val modifiers = if (ctrl) KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON else 0
+        val now = SystemClock.uptimeMillis()
+        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            val event = KeyEvent(now, SystemClock.uptimeMillis(), action, code, 0, modifiers, -1, 0,
+                0, InputDevice.SOURCE_KEYBOARD)
+            assertTrue("Failed to inject key $code", test.uiAutomation.injectInputEvent(event, true))
+        }
+    }
+
+    private fun mouse(action: Int, pressed: Int, x: Float = 0f, scroll: Float = 0f) {
+        val bounds = surface().fetchSemanticsNode().boundsInWindow
+        val props = MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_MOUSE
+        }
+        val coords = MotionEvent.PointerCoords().apply {
+            this.x = bounds.center.x + bounds.height * x
+            y = bounds.center.y
+            pressure = if (pressed == 0) 0f else 1f
+            size = 1f
+            setAxisValue(MotionEvent.AXIS_VSCROLL, scroll)
+        }
+        val now = SystemClock.uptimeMillis()
+        val motion = MotionEvent.obtain(now, now, action, 1, arrayOf(props), arrayOf(coords), 0,
+            pressed, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0)
+        try {
+            compose.runOnUiThread {
+                if (action == MotionEvent.ACTION_SCROLL || action == MotionEvent.ACTION_HOVER_MOVE) {
+                    compose.activity.dispatchGenericMotionEvent(motion)
+                } else compose.activity.dispatchTouchEvent(motion)
+            }
+        } finally {
+            motion.recycle()
+        }
+    }
+
+    fun checkPointerAndKeyboard() {
+        val fixture = test.context.assets.open("pointer-fixture.py").use { it.readBytes() }
+        val script = Base64.getEncoder().encodeToString(fixture)
+        shell("echo '$script' | base64 -d >/tmp/pointer.py; python3 /tmp/pointer.py >/tmp/event-log 2>&1 & " +
+            "for i in {1..30}; do test -s /tmp/pointer-events && break; sleep 1; done; " +
+            "grep -q ready /tmp/pointer-events && echo EVENT-''READY", "EVENT-READY")
+        surface().performTouchInput {
+            click(center)
+            longClick(center, 900L)
+        }
+        mouse(MotionEvent.ACTION_HOVER_MOVE, 0)
+        mouse(MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_PRIMARY)
+        mouse(MotionEvent.ACTION_MOVE, MotionEvent.BUTTON_PRIMARY, x = .12f)
+        mouse(MotionEvent.ACTION_UP, 0, x = .12f)
+        mouse(MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_SECONDARY)
+        mouse(MotionEvent.ACTION_UP, 0)
+        mouse(MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_TERTIARY)
+        mouse(MotionEvent.ACTION_UP, 0)
+        mouse(MotionEvent.ACTION_SCROLL, 0, scroll = 1f)
+        mouse(MotionEvent.ACTION_SCROLL, 0, scroll = -1f)
+        surface().performTouchInput { click(center) }
+        val sequence = "ready +1 -1 +3 -3 +1 drag -1 +3 -3 +2 -2 +4 -4 +5 -5 +1 -1"
+        shell("for i in {1..10}; do test \$(wc -l < /tmp/pointer-events) -ge 17 && break; sleep 1; done; " +
+            "touch /tmp/pointer-done; until test -e /tmp/pointer-closed; do sleep 0.2; done; " +
+            "cat /tmp/pointer-events; test \"\$(xargs </tmp/pointer-events)\" = '$sequence' " +
+            "&& echo MOUSE-TOUCH-''PASS", "MOUSE-TOUCH-PASS")
+        button("全屏")
+        compose.waitForIdle()
+        repaint()
+        captureRenderedScreen("desktop-fullscreen.png")
+        button("显示工具栏")
+        compose.waitForIdle()
+        frame(1440, 640)
+        val share = checkNotNull(host.activeFiles)
+        val file = "旅行手记.txt"
+        runBlocking { share.put(file, "draft".byteInputStream()) {} }
+        shell("LANG=zh_CN.UTF-8 LANGUAGE=zh_CN mousepad 'Share/$file' >/tmp/notes-log 2>&1 & echo NOTES-''OPEN",
+            "NOTES-OPEN")
+        val editor = window("Mousepad")
+        until("document loaded") {
+            compose.runOnUiThread { host.requestWindows() }
+            host.windows.value.any { it.id == editor.id && it.title.contains("旅行手记") }
+        }
+        repaint()
+        key(KeyEvent.KEYCODE_A, ctrl = true)
+        button("桌面输入")
+        val text = "晨光穿过松林，湖面起了薄雾。"
+        compose.onNode(hasSetTextAction()).performTextInput(text)
+        compose.onNodeWithText("发送").performClick()
+        button("桌面输入")
+        compose.waitForIdle()
+        until("edited buffer") {
+            compose.runOnUiThread { host.requestWindows() }
+            host.windows.value.any { it.id == editor.id && it.title.contains('*') }
+        }
+        key(KeyEvent.KEYCODE_2)
+        key(KeyEvent.KEYCODE_0)
+        key(KeyEvent.KEYCODE_2)
+        key(KeyEvent.KEYCODE_6)
+        key(KeyEvent.KEYCODE_S, ctrl = true)
+        val expected = text + "2026"
+        until("saved Chinese text and keyboard digits", 40000) {
+            runBlocking {
+                val result = ByteArrayOutputStream()
+                share.get(share.find(file), result) {}
+                result.toString("UTF-8").trim() == expected
+            }
+        }
+        repaint()
+        captureRenderedScreen("desktop-editor.png")
+        key(KeyEvent.KEYCODE_A, ctrl = true)
+        key(KeyEvent.KEYCODE_C, ctrl = true)
+        button("剪贴板")
+        compose.onNodeWithText("Linux → 手机剪贴板").performClick()
+        until("clipboard preview", 18000) {
+            compose.onAllNodesWithText(expected, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        captureRenderedScreen("desktop-clipboard.png")
+        compose.onNodeWithText("复制").performClick()
+        compose.waitForIdle()
+        compose.runOnUiThread {
+            val clipboard = context.getSystemService(ClipboardManager::class.java)
+            assertEquals(expected, clipboard.primaryClip?.getItemAt(0)?.text?.toString()?.trim())
+        }
+        compose.runOnUiThread { compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+        compose.waitUntil(15000) { context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT }
+        frame(720, 1200)
+        window("Mousepad", editor.id)
+        repaint()
+        captureRenderedScreen("desktop-portrait.png")
+    }
+
+    fun checkLauncher() {
+        button("桌面设置")
+        compose.onNodeWithText("触控板").performClick()
+        captureRenderedScreen("desktop-settings.png")
+        compose.onNodeWithText("完成").performClick()
+        surface().performTouchInput { swipe(center, center + Offset(64f, 70f), 500L) }
+        button("桌面设置")
+        compose.onNodeWithText("直接触屏").performClick()
+        compose.onNodeWithText("完成").performClick()
+        button("桌面应用")
+        captureRenderedScreen("desktop-picker.png")
+        // The dock and the dialog both name the file manager.
+        compose.onNode(hasText("文件") and hasAnyAncestor(isDialog())).performClick()
+        window("Thunar")
+        until("painted folder icons") {
+            host.desktop.value?.let { colors(it) { r, g, b -> b > 210 && g > 125 && b - r > 50 } > 80 } == true
+        }
+        captureRenderedScreen("desktop-files.png")
+        compose.onNodeWithText("图片").performClick()
+        window("Ristretto")
+        until("painted photo") {
+            host.desktop.value?.let { colors(it) { r, g, b -> g - r > 25 && g > 65 && b > 70 } > 3600 } == true
+        }
+        captureRenderedScreen("desktop-images.png")
+        compose.onNodeWithText("软件中心").performClick()
+        window("CordiSoftware")
+        until("software center buttons") {
+            host.desktop.value?.let { colors(it) { r, g, b -> g > 200 && b in 150..225 && r in 85..170 && g-r > 65 } > 125 } == true
+        }
+        captureRenderedScreen("desktop-software.png")
+        button("切换窗口")
+        until("switcher contains editor", 10000) {
+            compose.onAllNodesWithText("Mousepad").fetchSemanticsNodes().isNotEmpty()
+        }
+        captureRenderedScreen("desktop-windows.png")
+        compose.onNodeWithText("Mousepad").performClick()
+        window("Mousepad")
+        button("返回终端")
+    }
+
+    private inline fun colors(frame: Bitmap, selected: (Int, Int, Int) -> Boolean): Int {
+        val image = Bitmap.createScaledBitmap(frame, 160, 240, true)
+        val pixels = IntArray(image.width * image.height)
+        image.getPixels(pixels, 0, image.width, 0, 0, image.width, image.height)
+        if (image !== frame) image.recycle()
+        return pixels.count { selected(Color.red(it), Color.green(it), Color.blue(it)) }
+    }
+
+    /** Exercise the same visible transactions the GTK front end launches.
+     * These run only in the disposable runner VM, through the phone network. */
+    fun checkSoftwareInstall() {
+        shell("test ! -x /usr/bin/tree && echo FRESH-''INDEX", "FRESH-INDEX")
+        fun transaction(action: String, name: String) {
+            val history = host.terminal
+            var cursor = 0L
+            while (true) cursor = history.after(cursor)?.first ?: break
+            val command = "cordi-software --transaction $action $name && echo SOFTWARE-''OK || echo SOFTWARE-''FAILED"
+            compose.runOnUiThread { host.keys("$command\r") }
+            val output = ByteArrayOutputStream()
+            var acknowledged = false
+            val until = SystemClock.elapsedRealtime() + 360000
+            while (SystemClock.elapsedRealtime() < until) {
+                history.after(cursor)?.let {
+                    cursor = it.first
+                    output.write(it.second)
+                    val text = output.toString("UTF-8")
+                    if (!acknowledged && text.contains("按回车返回软件中心")) {
+                        acknowledged = true
+                        compose.runOnUiThread { host.keys("\r") }
+                    }
+                    if (text.contains("SOFTWARE-OK")) {
+                        assertTrue(acknowledged)
+                        Log.i("CordiCheck", "Debian package transaction $action $name passed")
+                        return
+                    }
+                    if (text.contains("SOFTWARE-FAILED")) fail(text.takeLast(1400))
+                }
+                SystemClock.sleep(250)
+            }
+            fail("APT timed out, ${output.toString("UTF-8").takeLast(1400)}")
+        }
+        transaction("update", "index")
+        transaction("source", "tree")
+        shell("tree -L 1 Share | grep -q '旅行手记' && echo PACKAGE-''INSTALLED", "PACKAGE-INSTALLED")
+    }
+}
