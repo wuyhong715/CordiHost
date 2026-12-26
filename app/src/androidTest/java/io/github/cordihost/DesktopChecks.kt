@@ -74,8 +74,9 @@ internal class DesktopChecks(
         until("frame update") { host.desktop.value != null && host.desktop.value !== previous }
     }
 
-    private fun key(code: Int, ctrl: Boolean = false) {
-        val modifiers = if (ctrl) KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON else 0
+    private fun key(code: Int, ctrl: Boolean = false, alt: Boolean = false) {
+        val modifiers = (if (ctrl) KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON else 0) or
+            (if (alt) KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON else 0)
         val now = SystemClock.uptimeMillis()
         for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
             val event = KeyEvent(now, SystemClock.uptimeMillis(), action, code, 0, modifiers, -1, 0,
@@ -146,7 +147,7 @@ internal class DesktopChecks(
             "&& test \$(tail -2 /tmp/pointer-positions | sort -u | wc -l) -eq 1 " +
             "&& echo MOUSE-TOUCH-''PASS", "MOUSE-TOUCH-PASS")
         button("全屏")
-        compose.waitForIdle()
+        compose.onNodeWithContentDescription("显示工具栏").assertIsDisplayed()
         repaint()
         captureRenderedScreen("desktop-fullscreen.png")
         button("显示工具栏")
@@ -230,6 +231,8 @@ internal class DesktopChecks(
         compose.waitUntil(15000) { context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT }
         frame(720, 1200)
         window("Mousepad", editor.id)
+        // Let the Android system clipboard overlay disappear after rotation.
+        SystemClock.sleep(3500)
         repaint()
         captureRenderedScreen("desktop-portrait.png")
         checkFileActions(file, expected)
@@ -263,6 +266,7 @@ internal class DesktopChecks(
         try {
             showSharedFile(name)
             val more = "更多操作 · $name"
+            compose.onNodeWithText("文件操作").assertIsDisplayed()
             captureRenderedScreen("desktop-file-copy.png")
             compose.onNodeWithText("取消").performClick()
             assertNull(chooser.get())
@@ -305,13 +309,17 @@ internal class DesktopChecks(
     fun checkLauncher() {
         button("桌面设置")
         compose.onNodeWithText("触控板").performClick()
+        compose.onNodeWithText("触控板").assertIsSelected()
         captureRenderedScreen("desktop-settings.png")
         compose.onNodeWithText("完成").performClick()
         surface().performTouchInput { swipe(center, center + Offset(64f, 70f), 500L) }
         button("桌面设置")
         compose.onNodeWithText("直接触屏").performClick()
+        compose.onNodeWithText("直接触屏").assertIsSelected()
         compose.onNodeWithText("完成").performClick()
         button("桌面应用")
+        compose.onNodeWithText("桌面应用").assertIsDisplayed()
+        compose.onNodeWithText("全部应用").assertExists()
         captureRenderedScreen("desktop-picker.png")
         // The dock and the dialog both name the file manager.
         compose.onNode(hasText("文件") and hasAnyAncestor(isDialog())).performClick()
@@ -340,8 +348,30 @@ internal class DesktopChecks(
             compose.onAllNodesWithText("Mousepad").fetchSemanticsNodes().isNotEmpty()
         }
         captureRenderedScreen("desktop-windows.png")
-        compose.onNodeWithText("Mousepad").performClick()
-        window("Mousepad")
+        val notes = host.windows.value.first { it.program == "Mousepad" }
+        fun change(label: String, predicate: (DesktopWindow) -> Boolean) {
+            compose.onNodeWithContentDescription("$label · ${notes.title}").performScrollTo().performClick()
+            until("$label Mousepad") {
+                compose.runOnUiThread { host.requestWindows() }
+                host.windows.value.any { it.id == notes.id && predicate(it) }
+            }
+        }
+        change("最大化") { it.active && it.maximized }
+        repaint()
+        captureRenderedScreen("desktop-maximized.png")
+        button("切换窗口")
+        change("还原") { it.active && !it.maximized }
+        button("切换窗口")
+        change("最小化") { it.minimized }
+        button("切换窗口")
+        compose.onNodeWithText("Mousepad").performScrollTo().performClick()
+        window("Mousepad", notes.id)
+        val previous = host.windows.value.map { it.id }
+        key(KeyEvent.KEYCODE_T, ctrl = true, alt = true)
+        until("Ctrl+Alt+T starts a new graphical shell") {
+            compose.runOnUiThread { host.requestWindows() }
+            host.windows.value.any { it.active && it.program == "XTerm" && it.id !in previous }
+        }
         button("返回终端")
     }
 
@@ -356,21 +386,28 @@ internal class DesktopChecks(
     /** Exercise the same visible transactions the GTK front end launches.
      * These run only in the disposable runner VM, through the phone network. */
     fun checkSoftwareInstall() {
-        shell("test ! -x /usr/bin/tree && echo FRESH-''INDEX", "FRESH-INDEX")
+        shell("test ! -x /usr/bin/tree && test ! -x /usr/bin/geany && echo FRESH-''INDEX", "FRESH-INDEX")
         fun transaction(action: String, name: String) {
             val history = host.terminal
             var cursor = 0L
             while (true) cursor = history.after(cursor)?.first ?: break
-            val command = "cordi-software --transaction $action $name && echo SOFTWARE-''OK || echo SOFTWARE-''FAILED"
+            val command = "LC_ALL=C.UTF-8 cordi-software --transaction $action $name && echo SOFTWARE-''OK || echo SOFTWARE-''FAILED"
             compose.runOnUiThread { host.keys("$command\r") }
             val output = ByteArrayOutputStream()
             var acknowledged = false
-            val until = SystemClock.elapsedRealtime() + 360000
+            var approved = false
+            val until = SystemClock.elapsedRealtime() + 600000
             while (SystemClock.elapsedRealtime() < until) {
                 history.after(cursor)?.let {
                     cursor = it.first
                     output.write(it.second)
                     val text = output.toString("UTF-8")
+                    // Only acknowledge APT installing these explicit fixtures
+                    // in the disposable CI disk. The desktop never auto-approves.
+                    if (!approved && name in setOf("tree", "geany") && "[Y/n]" in text) {
+                        approved = true
+                        compose.runOnUiThread { host.keys("y\r") }
+                    }
                     if (!acknowledged && text.contains("按回车返回软件中心")) {
                         acknowledged = true
                         compose.runOnUiThread { host.keys("\r") }
@@ -389,5 +426,36 @@ internal class DesktopChecks(
         transaction("update", "index")
         transaction("source", "tree")
         shell("tree -L 1 Share | grep -q '旅行手记' && echo PACKAGE-''INSTALLED", "PACKAGE-INSTALLED")
+        transaction("install", "geany")
+        shell("test -x /usr/bin/geany && echo GEANY-''INSTALLED", "GEANY-INSTALLED")
+        button("图形桌面")
+        frame(720, 1200)
+        button("切换窗口")
+        compose.onNodeWithText("CordiSoftware").performScrollTo().performClick()
+        window("CordiSoftware")
+        repaint()
+        key(KeyEvent.KEYCODE_F, ctrl = true)
+        compose.runOnUiThread { assertTrue(host.sendDesktopText("geany", false)) }
+        until("filtered software center with the Geany launch button", 45000) {
+            val bitmap = host.desktop.value ?: return@until false
+            if (bitmap.width != 720 || bitmap.height != 1200) return@until false
+            // The installed application's mint Open button is immediately
+            // left of Remove. On a fresh installation this column is empty.
+            val buttons = IntArray(110 * 480)
+            bitmap.getPixels(buttons, 0, 110, 453, 355, 110, 480)
+            buttons.count {
+                val g = Color.green(it)
+                val r = Color.red(it)
+                g > 200 && Color.blue(it) in 150..225 && r in 85..170 && g-r > 65
+            } > 1500
+        }
+        repaint()
+        captureRenderedScreen("desktop-installed.png")
+        key(KeyEvent.KEYCODE_ENTER)
+        window("Geany")
+        repaint()
+        captureRenderedScreen("desktop-geany.png")
+        Log.i("CordiCheck", "Downloaded Geany, refreshed the GTK catalogue and launched the installed desktop app")
+        button("返回终端")
     }
 }

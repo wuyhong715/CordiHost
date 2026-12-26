@@ -614,9 +614,11 @@ class HostController(
         if (foreground && current.value.workstation) display.input("WINDOWS")
     }
 
-    internal fun focusWindow(id: Long) {
-        if (foreground && current.value.workstation && windows.value.any { it.id == id }) {
-            display.input("FOCUS", id.toString())
+    internal fun windowAction(id: Long, action: WindowAction) {
+        val live = current.value
+        if (action != WindowAction.FOCUS && "windows-v2" !in live.guestCapabilities) return
+        if (foreground && live.workstation && windows.value.any { it.id == id }) {
+            display.input(action.name, id.toString())
         }
     }
 

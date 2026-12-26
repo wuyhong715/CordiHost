@@ -35,6 +35,15 @@ class DesktopApps(unittest.TestCase):
             self.assertFalse(software.visible('geany', '--install', False, set()))
             run.assert_not_called()
 
+    def test_only_curated_graphical_programs_get_an_open_button(self):
+        for package in software.CATALOGUE:
+            self.assertTrue(software.launch_command(package)[0].startswith('/usr/bin/'))
+        self.assertEqual(software.launch_command('libreoffice-writer'), ['/usr/bin/libreoffice', '--writer'])
+        self.assertEqual(software.launch_command('geany'), ['/usr/bin/geany'])
+        for name in ('tree', 'firefox-esr --private-window', 'bash', 'libreoffice-foo'):
+            with self.assertRaises(ValueError):
+                software.launch_command(name)
+
     def test_installed_means_fully_configured(self):
         with patch.object(subprocess, 'check_output', return_value=(
                 'geany\tinstalled\nkrita\tunpacked\nmeld\tconfig-files\n')):

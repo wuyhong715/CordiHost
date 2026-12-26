@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -39,6 +40,9 @@ internal val Palette = darkColorScheme(
 internal enum class Glyph(val paths: String) {
     Apps("M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z"),
     Windows("M3 7H17V20H3ZM7 7V3H21V16H17M3 11H17"),
+    Minimize("M5 16H19"),
+    Enlarge("M4 4H20V20H4ZM4 8H20"),
+    Restore("M4 8H16V20H4ZM8 8V4H20V16H16"),
     Image("M3 3H21V21H3ZM3 18L10 11L15 16L18 13L21 16M17 8A1.4 1.4 0 1 0 14.2 8A1.4 1.4 0 1 0 17 8"),
     Edit("M4 16L16.5 3.5Q18 2 19.5 3.5L21 5Q22 6 20.5 7.5L8 20L3 21ZM14 6L18 10M13 21H21"),
     Software("M4 7H20L21 21H3ZM8 9V6A4 4 0 0 1 16 6V9M9 14H15M12 11V17"),
@@ -120,7 +124,7 @@ internal fun <T> Choice(
             val color = if (chosen) Color(0xFF2B4841) else Color.Transparent
             val text = if (chosen) Mint else Muted
             TextButton(
-                onClick = { onSelect(option) }, modifier = Modifier.weight(1f), enabled = enabled,
+                onClick = { onSelect(option) }, modifier = Modifier.weight(1f).semantics { this.selected = chosen }, enabled = enabled,
                 colors = ButtonDefaults.textButtonColors(
                     containerColor = color, contentColor = text,
                     disabledContainerColor = color, disabledContentColor = text.copy(alpha = .7f)

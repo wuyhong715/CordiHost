@@ -72,7 +72,7 @@ def session(serial):
     agent.start()
     buf = bytearray()
     reply(serial, b'CAPS', b'share-v1 share-v2 public-v1 preview-v1 agent-v1 grow-v1 tabs-v1 surface-v1 '
-                           b'document-v1 pointer-v2')
+                           b'document-v1 pointer-v2 windows-v2')
     reply(serial, b'HELLO', b'debian-13 arm64 v1')
     if os.path.exists('/run/cordi-resize-failed'):
         reply(serial, b'WARNING', 'ext4 自动扩容失败，请检查 /run/cordi-resize.log'.encode())

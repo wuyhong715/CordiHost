@@ -135,8 +135,16 @@ def has_applications(win):
 
 def verify_workstation():
     xterm = windows_until(lambda w: w['program'].lower() == 'xterm')
-    send(b'FOCUS', str(xterm['id']).encode())
-    windows_until(lambda w: w['active'] and w['id'] == xterm['id'])
+    target = str(xterm['id']).encode()
+    send(b'MAXIMIZE', target)
+    windows_until(lambda w: w['active'] and w['id'] == xterm['id'] and w['maximized'])
+    send(b'RESTORE', target)
+    windows_until(lambda w: w['active'] and w['id'] == xterm['id'] and not w['maximized'])
+    send(b'MINIMIZE', target)
+    windows_until(lambda w: w['id'] == xterm['id'] and w['minimized'])
+    send(b'FOCUS', target)
+    windows_until(lambda w: w['active'] and w['id'] == xterm['id'] and not w['minimized'])
+    print('Window maximize, restore, minimize and refocus passed', flush=True)
     # A keypress on a stable display must send a decodable dirty rectangle,
     # even when periodic full frames or clock redraws happen during this test.
     for i in range(15):
@@ -200,7 +208,7 @@ def verify_workstation():
 try:
     caps = receive(b'CAPS', 240).split()
     assert {b'share-v2', b'public-v1', b'preview-v1', b'agent-v1', b'grow-v1',
-            b'tabs-v1', b'surface-v1', b'document-v1', b'pointer-v2'}.issubset(caps)
+            b'tabs-v1', b'surface-v1', b'document-v1', b'pointer-v2', b'windows-v2'}.issubset(caps)
     assert receive(b'HELLO') == b'debian-13 arm64 v1'
     send(b'SIZE', b'95 32')
     send(b'IN', b"printf 'guest=%s,%s,%s!\\n' \"$(id -un)\" \"$(uname -m)\" \"$(stty size)\"\r")

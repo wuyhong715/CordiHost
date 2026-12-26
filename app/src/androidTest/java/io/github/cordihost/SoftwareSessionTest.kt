@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -139,7 +140,9 @@ class SoftwareSessionTest {
         compose.onNodeWithText(shortcut ?: "启动到终端").performScrollTo().performClick()
         assertEquals(run + 1, host.state.value.runId)
         if (run == 0L) {
-            await("initial image progress", 60000) { (host.state.value.installPercent ?: 0) in 1..99 }
+            await("initial image progress", 90000) { (host.state.value.installPercent ?: 0) in 20..99 }
+            compose.mainClock.advanceTimeBy(160)
+            compose.onNodeWithText("部署 Debian", substring = true).assertIsDisplayed()
             captureRenderedScreen("software-progress.png")
         }
         await("Debian boot", 625000) { host.state.value.phase == Phase.ACTIVE }
@@ -214,7 +217,7 @@ class SoftwareSessionTest {
         compose.onNodeWithText("文件").performClick()
         await("Thunar window", 150000, 1000) {
             compose.runOnUiThread { host.requestWindows() }
-            host.windows.value.any { it.program.contains("thunar", true) }
+            host.windows.value.any { it.program.contains("thunar", true) && it.active }
         }
         await("painted file manager", 90000, 1500) {
             val frame = host.desktop.value
@@ -224,8 +227,10 @@ class SoftwareSessionTest {
                 false
             }
         }
-        val frame = checkNotNull(host.desktop.value)
+        compose.mainClock.advanceTimeBy(2100)
         compose.waitForIdle()
+        compose.onNodeWithText("正在打开文件", substring = true).assertDoesNotExist()
+        val frame = checkNotNull(host.desktop.value)
         captureRenderedScreen("software-device.png", ::visibleFolders)
         context.openFileOutput("software-desktop.png", Context.MODE_PRIVATE).use {
             assertTrue(frame.compress(Bitmap.CompressFormat.PNG, 100, it))

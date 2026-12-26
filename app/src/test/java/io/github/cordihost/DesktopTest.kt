@@ -167,6 +167,9 @@ class DesktopTest {
         val sample = """{"id":4294967295,"title":" 文本\n\u202e窗口 ","program":"Mousepad","active":true}"""
         val windows = decodeWindows("[$sample,$sample]")
         assertEquals(DesktopWindow(4294967295L, "文本窗口", "Mousepad", true), windows.single())
+        val hidden = sample.replace("\"active\":true", "\"maximized\":true,\"minimized\":true")
+        assertEquals(windows.single().copy(active = false, minimized = true, maximized = true),
+            decodeWindows("[$hidden]").single())
         assertThrows(IllegalArgumentException::class.java) { decodeWindows("[${List(25) { sample }.joinToString()}]") }
     }
 

@@ -178,7 +178,12 @@ class GuestConsoleTest {
             verifyAndroidAgent(host)
             preview.getOrThrow()
             verifyTraffic()
-            desktopChecks.checkSoftwareInstall()
+            try {
+                desktopChecks.checkSoftwareInstall()
+            } catch (failure: Throwable) {
+                captureDiagnostic("desktop-debug.png")
+                throw failure
+            }
             compose.onNodeWithContentDescription("停止会话").performClick()
             compose.onNodeWithText("停止").performClick()
             compose.waitUntil(50000) { host.state.value.phase == Phase.IDLE && !machine.bound }

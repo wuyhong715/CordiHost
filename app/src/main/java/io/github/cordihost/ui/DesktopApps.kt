@@ -23,6 +23,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.cordihost.host.HostController
+import io.github.cordihost.host.WindowAction
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -106,6 +107,7 @@ internal fun DesktopChooser(
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (windows) {
                     val clients by host.windows.collectAsStateWithLifecycle()
+                    val controls = "windows-v2" in host.state.value.guestCapabilities
                     LaunchedEffect(host) {
                         while (isActive) {
                             host.requestWindows()
@@ -114,20 +116,38 @@ internal fun DesktopChooser(
                     }
                     if (clients.isEmpty()) Hint("暂无窗口，可从「桌面应用」打开程序。")
                     for (item in clients) {
+                        fun manageWindow(action: WindowAction) {
+                            host.windowAction(item.id, action)
+                            close()
+                        }
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                                 .background(if (item.active) Color(0xFF25463F) else Ink)
-                                .clickable { host.focusWindow(item.id); close() }.padding(13.dp),
+                                .clickable { manageWindow(WindowAction.FOCUS) }
+                                .padding(start = 13.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(item.title, color = TextMain, fontSize = 15.sp,
                                     maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(item.program, color = if (item.active) Mint else Muted, fontSize = 12.sp)
+                                Text(item.program, color = if (item.active) Mint else Muted,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
                             }
-                            if (item.active) Mark(Glyph.Check, tint = Mint)
+                            when {
+                                item.minimized -> Text("已最小化", color = Muted, fontSize = 12.sp,
+                                    modifier = Modifier.padding(horizontal = 12.dp))
+                                controls -> {
+                                    IconAction(Glyph.Minimize, "最小化 · ${item.title}", { manageWindow(WindowAction.MINIMIZE) })
+                                    if (item.maximized) IconAction(Glyph.Restore, "还原 · ${item.title}",
+                                        { manageWindow(WindowAction.RESTORE) }, tint = Mint)
+                                    else IconAction(Glyph.Enlarge, "最大化 · ${item.title}",
+                                        { manageWindow(WindowAction.MAXIMIZE) }, tint = Mint)
+                                }
+                                item.active -> Mark(Glyph.Check, tint = Mint)
+                            }
                         }
                     }
+                    if (controls && clients.isNotEmpty()) Hint("点名称切换窗口，右侧按钮可最小化、最大化或还原。")
                 } else {
                     for (pair in apps.chunked(2)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

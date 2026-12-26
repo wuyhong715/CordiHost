@@ -40,7 +40,12 @@ internal enum class DesktopMode(val width: Int, val height: Int) {
     }
 }
 
-internal data class DesktopWindow(val id: Long, val title: String, val program: String, val active: Boolean)
+internal enum class WindowAction { FOCUS, MAXIMIZE, RESTORE, MINIMIZE }
+
+internal data class DesktopWindow(
+    val id: Long, val title: String, val program: String, val active: Boolean,
+    val maximized: Boolean = false, val minimized: Boolean = false
+)
 
 /** Only present a known viewer. Never auto-launch after importing a file. */
 internal enum class DesktopViewer(val id: String, val label: String) {
@@ -69,7 +74,7 @@ internal fun decodeWindows(source: String): List<DesktopWindow> {
         val id = item.getLong("id")
         require(id in 1L..0xffffffffL)
         DesktopWindow(id, clean(item.getString("title"), 96), clean(item.getString("program"), 48),
-            item.optBoolean("active"))
+            item.optBoolean("active"), item.optBoolean("maximized"), item.optBoolean("minimized"))
     }.distinctBy { it.id }
 }
 

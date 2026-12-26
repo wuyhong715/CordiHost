@@ -19,7 +19,8 @@ import unicodedata
 MODES = ((1024, 640), (720, 1024), (800, 600), (1280, 800), (1600, 900), (1920, 1080),
          (720, 1200), (1440, 640))
 APPS = frozenset('files share editor images archive tasks calculator apps software terminal'.split())
-COMMANDS = (b'FRAME', b'VIEW', b'X', b'APP', b'WINDOWS', b'FOCUS', b'TEXT', b'SUBMIT', b'CLIPREAD', b'OPENFILE')
+WINDOW_COMMANDS = (b'FOCUS', b'MAXIMIZE', b'RESTORE', b'MINIMIZE')
+COMMANDS = (b'FRAME', b'VIEW', b'X', b'APP', b'WINDOWS', b'TEXT', b'SUBMIT', b'CLIPREAD', b'OPENFILE') + WINDOW_COMMANDS
 VIEWERS = {b'editor': '/usr/bin/mousepad', b'images': '/usr/bin/ristretto'}
 CLIP_LIMIT = 8192
 DEVNULL = subprocess.DEVNULL
@@ -249,12 +250,17 @@ class Desktop:
         elif kind == b'WINDOWS':
             listing = json.dumps(self.windows(), ensure_ascii=False, separators=(',', ':')).encode()
             self.emit(b'WINDOWS', listing)
-        elif kind == b'FOCUS':
+        elif kind in WINDOW_COMMANDS:
             target = int(data)
-            if any(w['id'] == target for w in self.windows()):
-                self.run('wmctrl', '-i', '-a', hex(target))
-            else:
+            if not any(w['id'] == target for w in self.windows()):
                 raise ValueError('窗口已关闭')
+            if kind == b'MINIMIZE':
+                self.run('xdotool', 'windowminimize', str(target))
+                return
+            self.run('wmctrl', '-i', '-a', hex(target))
+            if kind in (b'MAXIMIZE', b'RESTORE'):
+                action = 'add' if kind == b'MAXIMIZE' else 'remove'
+                self.run('wmctrl', '-i', '-r', hex(target), '-b', action + ',maximized_vert,maximized_horz')
         elif kind == b'CLIPREAD' and len(data) == 8:
             self.emit(b'CLIP', data + read_clipboard())
 
@@ -479,6 +485,8 @@ class Desktop:
 
         active = prop(self.root, '_NET_ACTIVE_WINDOW', 1)
         ids = prop(self.root, '_NET_CLIENT_LIST_STACKING', 256)
+        maximized = {self.display.intern_atom('_NET_WM_STATE_MAXIMIZED_' + axis) for axis in ('HORZ', 'VERT')}
+        hidden = self.display.intern_atom('_NET_WM_STATE_HIDDEN')
         items = []
         if ids is not None:
             for wid in reversed(ids):
@@ -490,8 +498,10 @@ class Desktop:
                         cls = (win.get_wm_class() or ('', ''))[-1]
                         pos = self.root.translate_coords(win, 0, 0)
                         size = win.get_geometry()
+                        flags = set(prop(win, '_NET_WM_STATE', 32) or ())
                         items.append(dict(id=wid, title=label, program=clean_title(cls)[:48],
                                           bounds=[pos.x, pos.y, size.width, size.height],
+                                          maximized=maximized <= flags, minimized=hidden in flags,
                                           active=bool(active and active[0] == wid)))
                 except Exception:
                     continue  # Window disappeared between the two queries.

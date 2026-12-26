@@ -32,6 +32,15 @@ UPDATE = APT + ['-o', 'APT::Update::Error-Mode=any', 'update']
 SAFE_NAME = re.compile(r'[a-z0-9][a-z0-9+.-]{0,126}[a-z0-9]')
 
 
+def launch_command(package):
+    """Launch only known graphical programs, never a repository search result."""
+    if package not in CATALOGUE:
+        raise ValueError('请通过「全部应用」打开其他程序')
+    if package.startswith('libreoffice-'):
+        return ['/usr/bin/libreoffice', '--' + package.split('-', 1)[1]]
+    return ['/usr/bin/' + package]
+
+
 def has_indexes():
     return any(Path('/var/lib/apt/lists').glob('*_binary-arm64_Packages*'))
 
@@ -136,7 +145,7 @@ def show():
     import gi
     gi.require_version('Gtk', '3.0')
     gi.require_version('Gdk', '3.0')
-    from gi.repository import Gdk, GLib, Gtk
+    from gi.repository import Gdk, GLib, Gtk, Pango
 
     GLib.set_prgname('cordi-software')
     GLib.set_application_name('软件中心')
@@ -194,22 +203,24 @@ def show():
     message = label('', 'notice')
     message.set_line_wrap(True)
     content.pack_end(message, False, False, 0)
-    ready = '在「全部应用」中启动已装程序，切换「软件源」查找更多软件。'
+    ready = 'Ctrl+F 搜索，回车打开唯一匹配的已装应用。点「软件源」查找更多软件。'
 
     installed = set()
     entries = {}
     results = {}
     busy = False
+    status = Path('/var/lib/dpkg/status')
+    last_status = None
 
     def filter_list(*_):
         total = 0
         from_apt = sources.get_active()
         term = search.get_text().strip().lower()
-        for package, (row, _) in entries.items():
+        for package, (row, _, _) in entries.items():
             match = not from_apt and visible(package, term, selected.get_active(), installed)
             row.set_visible(match)
             total += match
-        for package, (row, _) in results.items():
+        for package, (row, _, _) in results.items():
             match = from_apt and package.startswith(term) and (not selected.get_active() or package in installed)
             row.set_visible(match)
             total += match
@@ -235,8 +246,11 @@ def show():
         return '来自当前系统的 APT 索引。请核对包名与依赖，按名称卸载请使用终端。'
 
     def refresh():
+        nonlocal last_status
         try:
+            previous = status.stat().st_mtime_ns
             known = packages_installed()
+            last_status = previous
         except (OSError, subprocess.SubprocessError) as error:
             rows.set_sensitive(False)
             message.set_text(f'无法读取软件状态，请重新打开软件中心。{error}')
@@ -244,9 +258,10 @@ def show():
         installed.clear()
         installed.update(known)
         for listing in (entries, results):
-            for package, (_, button) in listing.items():
+            for package, (_, button, open_button) in listing.items():
                 present = package in installed
                 fixed = package in CATALOGUE
+                open_button.set_visible(fixed and present)
                 style = button.get_style_context()
                 style.remove_class('install' if present else 'remove')
                 if fixed or not present:
@@ -256,6 +271,23 @@ def show():
         filter_list()
         idle(True)
         message.set_text(source_hint() if sources.get_active() else ready)
+
+    def refocus(*_):
+        # Reflect installations made from a different desktop or PTY.
+        if not busy:
+            try:
+                if status.stat().st_mtime_ns != last_status:
+                    refresh()
+            except OSError:
+                message.set_text('暂时无法读取 dpkg 状态。')
+        return False
+
+    def shortcut(_, event):
+        if event.state & Gdk.ModifierType.CONTROL_MASK and event.keyval in (Gdk.KEY_f, Gdk.KEY_F):
+            search.grab_focus()
+            search.select_region(0, -1)
+            return True
+        return False
 
     def apply(_, package, index=False):
         if busy:
@@ -305,6 +337,15 @@ def show():
 
         GLib.timeout_add(450, check)
 
+    def launch(_, package):
+        if busy or package not in installed or package not in CATALOGUE:
+            return
+        try:
+            GLib.spawn_async(launch_command(package))
+            message.set_text(f'正在打开 {CATALOGUE[package][0]}，可在「切换窗口」中查看。')
+        except GLib.Error:
+            message.set_text('无法启动，请在「全部应用」中检查应用入口。')
+
     def add(package, title, description, short, colour):
         row = Gtk.Box(spacing=12)
         icon = label(short, 'icon', .5)
@@ -316,22 +357,31 @@ def show():
         icon.set_margin_bottom(10)
         row.pack_start(icon, False, False, 0)
         names = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, valign=Gtk.Align.CENTER)
-        names.pack_start(label(title, 'title'), False, False, 0)
-        names.pack_start(label(f'{description}   ·   {package}', 'hint'), False, False, 0)
+        for text, field in ((title, 'title'), (f'{description}   ·   {package}', 'hint')):
+            item = label(text, field)
+            item.set_ellipsize(Pango.EllipsizeMode.END)
+            item.set_tooltip_text(text)
+            names.pack_start(item, False, False, 0)
         row.pack_start(names, True, True, 0)
         button = Gtk.Button(valign=Gtk.Align.CENTER, margin_end=12)
         button.set_size_request(82, 38)
         button.connect('clicked', apply, package)
         row.pack_end(button, False, False, 0)
+        open_button = Gtk.Button(label='打开', valign=Gtk.Align.CENTER)
+        open_button.set_size_request(82, 38)
+        open_button.set_no_show_all(True)
+        open_button.get_style_context().add_class('install')
+        open_button.connect('clicked', launch, package)
+        row.pack_end(open_button, False, False, 0)
         rows.pack_start(row, False, False, 0)
         row.show_all()
-        return row, button
+        return row, button, open_button
 
     for package, entry in CATALOGUE.items():
         entries[package] = add(package, *entry)
 
     def finish_lookup(packages, error):
-        for row, _ in results.values():
+        for row, _, _ in results.values():
             row.destroy()
         results.clear()
         for name in packages:
@@ -344,7 +394,15 @@ def show():
         return GLib.SOURCE_REMOVE
 
     def query(*_):
-        if busy or not sources.get_active():
+        if busy:
+            return
+        if not sources.get_active():
+            term = search.get_text().strip()
+            matches = [name for name in CATALOGUE if visible(name, term, selected.get_active(), installed)]
+            if term and len(matches) == 1 and matches[0] in installed:
+                launch(None, matches[0])
+            else:
+                message.set_text('请在列表中选择应用。安装与移除需要点按钮并确认。')
             return
         if not has_indexes():
             message.set_text(source_hint())
@@ -366,6 +424,8 @@ def show():
     find.connect('clicked', query)
     update.connect('clicked', apply, 'index', True)
     selected.connect('toggled', filter_list)
+    window.connect('focus-in-event', refocus)
+    window.connect('key-press-event', shortcut)
     window.show_all()
     search.grab_focus()
     refresh()

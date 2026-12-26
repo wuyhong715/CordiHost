@@ -39,11 +39,18 @@ CordiHost 把一台 Debian 13 电脑装进 Android。手机竖着用手指操作
 
 - **文件和文字**　「文件」打开 Thunar，左侧「手机共享」指向 `~/Share`。用 Android 工具栏的文件夹按钮导入文件。点文件右侧的「更多操作 → 用 Mousepad 编辑」，在编辑器按 Ctrl+S 将内容保存到 Debian。也可在 Thunar 中双击文件打开。回到文件交换后点文件名，选择手机上的保存位置即可导出。文档只在你主动操作时与手机传输。
 - **图片**　「图片」打开 Ristretto 和随系统附带的青岚示例。看自己的图片可先导入 `~/Share`，在文件交换中点「更多操作 → 用 Ristretto 查看」，或从 Thunar 打开。桌面应用菜单还提供压缩包、计算器和任务管理器。
-- **打开和切换**　竖屏底部有五个常用入口。顶栏的方格按钮打开更多应用，叠窗按钮按标题切换现有窗口。「全部应用」可查找系统中安装了桌面入口的程序。全屏时按返回键或点顶部按钮恢复工具栏。
+- **打开和切换**　竖屏底部有五个常用入口。顶栏的方格按钮打开更多应用，叠窗按钮按标题切换现有窗口，点每行右侧的按钮可最小化、最大化或还原。点已最小化的窗口名称可以重新显示。「全部应用」可查找系统中安装了桌面入口的程序。全屏时按返回键或点顶部按钮恢复工具栏。
 - **终端**　桌面内的 XTerm 和 Android 终端标签分别运行。内置终端最多同时开 8 个 PTY，`Ctrl+Shift+T` 新建，`Ctrl+Tab` 和 `Ctrl+Shift+Tab` 切换。关闭 Debian 的最后一个标签仍可继续用桌面。本机模式关闭最后一个标签会结束会话。
 - **开发**　Debian 预装 Bash、Git、Python 3、venv、APT、SSH 客户端、rsync、tmux 和 C/C++ 构建工具。Debian 使用轻量初始化程序和 D-Bus 会话，依赖完整 systemd 系统服务、GPU 或特定硬件的软件可能无法使用。
 
 ### 触屏、键鼠和中文
+
+<p align="center">
+  <a href="docs/touch.webp"><img src="docs/touch.webp" width="16%" alt="竖屏下在触屏应用栏打开文件管理器"></a>
+  <a href="docs/keyboard.webp"><img src="docs/keyboard.webp" width="80%" alt="横屏下的终端和已用手机输入与硬键保存的中文文档"></a>
+</p>
+
+[Android 验收截图来源](https://github.com/wuyhong715/CordiHost/actions/runs/52003335097)。横屏里用手机输入中文，再用键盘输入年份并保存。竖屏里保留同一份文档和窗口。
 
 | 操作 | 用法 |
 | --- | --- |
@@ -62,7 +69,7 @@ CordiHost 把一台 Debian 13 电脑装进 Android。手机竖着用手指操作
 
 ### 安装软件
 
-在联网的 Debian 中打开「软件中心」。可搜索精选的 13 款软件，例如 Geany、Firefox ESR 和 LibreOffice Writer。点安装后先核对软件包名称，确认后在新终端查看下载量、依赖和安装进度。遇到 APT 确认提示，按屏幕指示操作。安装完成按回车回到软件中心。
+在联网的 Debian 中打开「软件中心」。可搜索精选的 13 款软件，例如 Geany、Firefox ESR 和 LibreOffice Writer。点安装后先核对软件包名称，确认后在新终端查看下载量、依赖和安装进度。遇到 APT 确认提示，按屏幕指示操作。安装完成按回车回到软件中心。在已安装的精选软件旁点「打开」即可启动。也可按 Ctrl+F，输入名称，结果唯一且已安装时按回车打开。
 
 要找其他包，切到「软件源」，首次使用点「更新索引」，再输入至少两个字符的包名前缀，点「查找」。每次最多列出 32 项。精选软件可从界面单独移除，保留依赖。其他包可在终端管理。例如试装 `tree` 并列出主目录。
 
@@ -202,7 +209,7 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | cordi mcp
 - [guest](guest) 在 ARM64 临时容器中通过 Debian 签名仓库构建系统。QEMU 使用与 Android 相同的内核、initramfs、启动参数和 virtio-console，检查架构、PTY、尺寸变更、桌面键鼠和关机。已验收的镜像按来宾源码哈希缓存。
 - [app](app/src/main) 用 Kotlin、Compose、AIDL 和离线 xterm.js 构建。APK 中的 `.chz` 是 gzip 数据，专用扩展名避免 Android 构建工具自动展开。CI 检查归档中的真实文件和哈希。初始系统盘采用 Android sparse v1 的 RAW 与 DONT_CARE 数据块。首次部署时流式校验编码内容的 SHA-256、逻辑长度和数据块边界，跳过零块，仅在写入成功后替换目标文件。CI 另用 AOSP `simg2img` 还原 APK 中的磁盘，比对原始 SHA-256 后引导 Linux。
 - [native/pty.c](native/pty.c) 通过 NDK 编译为独立进程。兼容终端与 Debian 使用独立输入通道。旧会话的输入、命令行和图形内容不写入诊断日志。
-- [设备验收](app/src/androidTest) 在一次性 Android 模拟器中检查终端渲染、应用 UID、会话重建、本机 Git 操作、资源选择、启动失败降级和稀疏盘解压与复用。`console` 组通过测试专用控制端连接运行器上的 ARM64 Debian，验证 DNS、直接 HTTPS、代理、触屏和键鼠事件、中文编辑与保存、应用切换、剪贴板与 APT 安装。`software` 组直接启动交付 APK 内的 QEMU，检查无 Shizuku 环境中的开机、桌面、正常关机和持久盘复用。单独测试 APK 中的 WebView 用另一个应用 UID 打开映射的来宾网页，交付包不含测试浏览器。
+- [设备验收](app/src/androidTest) 在一次性 Android 模拟器中检查终端渲染、应用 UID、会话重建、本机 Git 操作、资源选择、启动失败降级和稀疏盘解压与复用。`console` 组通过测试专用控制端连接运行器上的 ARM64 Debian，验证 DNS、直接 HTTPS、代理、触屏和键鼠事件、中文编辑与保存、窗口管理、剪贴板、用 APT 安装 `tree` 和 Geany，以及从软件中心打开 Geany。`software` 组直接启动交付 APK 内的 QEMU，检查无 Shizuku 环境中的开机、桌面、正常关机和持久盘复用。单独测试 APK 中的 WebView 用另一个应用 UID 打开映射的来宾网页，交付包不含测试浏览器。
 - 本机终端和联合测试中的 Debian 均往返传输 33 MiB 加 11 字节的测试文件并比较 SHA-256。系统目录选择器只对 CI 创建的临时项目确认授权。验收覆盖只读限制、重新授权、递归复制、中文 MCP 读取、拒绝覆盖、撤权、分享确认与取消。桌面流程还检查关闭 Agent 访问时，从手机导入文本、用 Mousepad 编辑、交给 Android 选择器的副本内容和单文件授权标志。工作流还会在宿主之外核对导出的文件、关机后数据与 ext4 文件系统。**模拟器测试不能证明某台手机的 AVF、SELinux 或厂商策略允许创建虚拟机。**
 
 ## 参考资料
