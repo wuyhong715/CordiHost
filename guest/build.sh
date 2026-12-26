@@ -1,0 +1,71 @@
+#!/bin/bash
+# Run only inside the disposable ARM64 build container used by CI.
+set -euo pipefail
+[[ $(uname -m) = aarch64 && -f /.dockerenv ]]
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+root=$(mktemp -d)
+out=/out/guest
+mkdir -p "$out"
+apt-get -o Acquire::Retries=3 update
+apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+    mmdebstrap e2fsprogs ca-certificates python3 file initramfs-tools-core gzip
+packages=(
+    linux-image-arm64 initramfs-tools busybox-static kmod e2fsprogs
+    bash ca-certificates sudo tini procps iproute2 less nano curl git
+    python3 python3-pil python3-xlib xvfb x11-xserver-utils xterm icewm
+    xfonts-base fonts-dejavu-core fonts-wqy-microhei x11-apps
+)
+mmdebstrap --mode=root --variant=minbase --aptopt='Acquire::Retries "3"' \
+    --aptopt='APT::Install-Recommends "false"' \
+    --dpkgopt='path-exclude=/usr/share/man/*' \
+    --dpkgopt='path-exclude=/usr/share/doc/*' \
+    --dpkgopt='path-include=/usr/share/doc/*/copyright' \
+    --include="$(IFS=,; echo "${packages[*]}")" trixie "$root" \
+    https://deb.debian.org/debian
+
+# Keep only the actual kernel in the bundle. The Debian initramfs locates
+# the root disk by label even if AVF adds a block device before our disk.
+kver=$(basename "$root"/lib/modules/*)
+cp /src/files/cordi-init "$root/usr/local/sbin/"
+cp /src/files/bridge.py "$root/usr/local/sbin/cordi-bridge"
+chmod 755 "$root"/usr/local/sbin/cordi-*
+cp /src/files/bashrc "$root/etc/skel/.bashrc"
+chroot "$root" useradd -m -s /bin/bash cordi
+echo 'cordi ALL=(ALL) NOPASSWD: ALL' > "$root/etc/sudoers.d/cordi"
+chmod 440 "$root/etc/sudoers.d/cordi"
+echo 'cordihost' > "$root/etc/hostname"
+printf '127.0.0.1 localhost\n127.0.1.1 cordihost\n::1 localhost\n' > "$root/etc/hosts"
+: > "$root/etc/machine-id"
+: > "$root/etc/resolv.conf"
+echo 'LABEL=cordiroot / ext4 defaults,noatime 0 1' > "$root/etc/fstab"
+cat > "$root/etc/apt/sources.list" <<'EOF2'
+deb https://deb.debian.org/debian trixie main
+deb https://deb.debian.org/debian trixie-updates main
+deb https://deb.debian.org/debian-security trixie-security main
+EOF2
+rm -rf "$root/var/lib/apt/lists/"* "$root/var/cache/apt/archives/"*.deb "$root"/var/log/*
+
+printf 'MODULES=list\nCOMPRESS=gzip\nBUSYBOX=y\n' > "$root/etc/initramfs-tools/conf.d/cordi"
+printf 'virtio_pci\nvirtio_mmio\nvirtio_blk\nvirtio_console\npci_host_generic\next4\n' >> "$root/etc/initramfs-tools/modules"
+echo 'RESUME=none' > "$root/etc/initramfs-tools/conf.d/resume"
+chroot "$root" mkinitramfs -o /initrd "$kver"
+mv "$root/initrd" "$out/initrd"
+lsinitramfs "$out/initrd" > /tmp/initrd-files
+grep -E 'virtio|ext4|pci-host' /tmp/initrd-files
+python3 - "$root/boot/vmlinuz-$kver" "$out/kernel" <<'PY'
+from pathlib import Path
+import gzip,sys
+image=Path(sys.argv[1]).read_bytes()
+if image.startswith(b'\x1f\x8b'):
+    image=gzip.decompress(image)
+if image[56:60] != b'ARM\x64':
+    sys.exit('Expected a raw ARM64 Linux Image')
+Path(sys.argv[2]).write_bytes(image)
+PY
+rm -f "$root"/boot/{vmlinuz,initrd.img}-* "$root"/{initrd.img,vmlinuz}*
+chroot "$root" dpkg-query -W -f='${binary:Package}\t${Version}\n' > /out/packages.txt
+du -sh "$root"
+truncate -s 4G /out/root.img
+mkfs.ext4 -q -F -m 1 -L cordiroot -d "$root" /out/root.img
+e2fsck -fn /out/root.img
+echo "$kver" > /out/kernel-version

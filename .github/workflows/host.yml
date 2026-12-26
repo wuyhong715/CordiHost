@@ -1,0 +1,48 @@
+name: CordiHost
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guest:
+    name: Debian ARM64 · boot, PTY and desktop
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build Linux with Debian archive signature verification
+        run: |
+          mkdir dist
+          docker run --rm --privileged -v "$PWD/guest:/src:ro" -v "$PWD/dist:/out" \
+            debian:trixie-slim /src/build.sh
+          sudo chown -R "$USER" dist
+      - name: Boot with a virtio console in QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y qemu-system-arm python3-pil
+          /usr/bin/python3 -u guest/smoke.py dist
+      - name: Compress tested assets
+        run: python3 guest/bundle.py dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debian-arm64
+          path: dist/guest/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-desktop
+          path: dist/desktop.png
+          if-no-files-found: error

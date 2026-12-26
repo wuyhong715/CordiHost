@@ -1,0 +1,24 @@
+#!/bin/sh
+# PID 1. The Debian initramfs has already switched to the writable disk.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+mountpoint -q /proc || mount -t proc proc /proc
+mountpoint -q /sys || mount -t sysfs sysfs /sys
+mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
+mountpoint -q /run || mount -t tmpfs tmpfs /run
+mkdir -p /dev/pts /dev/shm
+mountpoint -q /dev/pts || mount -t devpts -o mode=0620,gid=5 devpts /dev/pts
+mountpoint -q /dev/shm || mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+mount -o remount,rw,noatime /
+hostname cordihost
+ip link set lo up
+modprobe virtio_console
+mkdir -p /run/user/1000
+chown cordi:cordi /run/user/1000
+chmod 700 /run/user/1000
+# Keep tty logging separate from the framed data channel after bootstrap.
+echo 1 > /proc/sys/kernel/printk
+/usr/bin/tini -s -- /usr/bin/python3 -I /usr/local/sbin/cordi-bridge
+sync
+mount -o remount,ro /
+/bin/busybox poweroff -f

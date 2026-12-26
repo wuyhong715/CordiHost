@@ -1,0 +1,1 @@
+console=hvc0 root=LABEL=cordiroot rootfstype=ext4 rootwait rw init=/usr/local/sbin/cordi-init panic=1 loglevel=4
