@@ -30,6 +30,22 @@ CordiHost 是独立开发的 Android 图形 Linux 宿主。手机端负责权限
 | 存储 | 4 GiB 稀疏磁盘，首次启动建议至少留出 2 GiB 可用空间 | 应用私有 HOME，卸载即删除 |
 | 权限 | 通过经用户授权的 Shizuku UserService 调用系统 vm | 无需 Shizuku、Root 或 ADB |
 
+## 在手机上确认自托管 AVF
+
+1. 先启动 Shizuku，打开 CordiHost 并批准授权。在工作区选「仅 AVF」。看到「可尝试启动」说明设备通过初步检测，首次解压前建议预留 2 GiB 以上空间。
+2. 点「启动虚拟机」，等到终端标题显示「Debian 13」。运行下面三条命令，检查架构、发行版和根文件系统。预期分别包含 `aarch64`、`Debian GNU/Linux 13` 和 `ext4`。
+
+   ```sh
+   uname -srm
+   cat /etc/os-release
+   df -Th /
+   ```
+
+3. 打开图形桌面，轻触 XTerm。点键盘图标，输入 `uname -srm` 后按 ↵，检查窗口中能否看到相同的内核版本。
+4. 回到 Debian 终端，执行 `date >> ~/Share/boot-check.txt`。正常停止，重新启动后用 `cat ~/Share/boot-check.txt` 确认数据保留。
+
+若启动按钮不可用或虚拟机退出，在切换模式前查看「环境设置 → 设备诊断」。记录 Android 版本、内核架构、Shizuku 与 AVF 状态、错误提示即可。分享诊断前请隐去个人路径和实例目录名。需要先用终端时，可返回工作区选择「本机」。
+
 ## 把项目带进工作区
 
 在手机上把项目打成一个压缩包，从文件交换窗口选择「从手机导入」。例如导入自己打包的 `project.tar.gz` 后，在对应终端运行以下命令。

@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 
 /** A visible Compose node can still be behind the launch screen or a pending
  * WebView compositor frame. Inspect the screenshot, not just the view tree. */
-internal fun captureRenderedScreen(name: String) {
+internal fun captureRenderedScreen(name: String, contentReady: (Bitmap) -> Boolean = { true }) {
     val test = InstrumentationRegistry.getInstrumentation()
     val deadline = SystemClock.elapsedRealtime() + 30000
     do {
@@ -35,7 +35,7 @@ internal fun captureRenderedScreen(name: String) {
                 if (light in 20..260) dark++
             }
             val finalAttempt = SystemClock.elapsedRealtime() >= deadline
-            val ready = bright > 80 && dark > 4000
+            val ready = bright > 80 && dark > 4000 && contentReady(screen)
             if (ready || finalAttempt) {
                 test.targetContext.openFileOutput(name, Context.MODE_PRIVATE).use {
                     assertTrue(screen.compress(Bitmap.CompressFormat.PNG, 100, it))

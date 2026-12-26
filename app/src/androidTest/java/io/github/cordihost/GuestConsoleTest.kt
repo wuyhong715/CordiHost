@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -129,14 +130,17 @@ class GuestConsoleTest {
                 "python3 -c 'from Xlib import display; p=display.Display().screen().root.query_pointer(); print(\"xy\", round(p.root_x/10), round(p.root_y/10))'",
                 "xy 51 32")
             compose.onNodeWithContentDescription("桌面输入").performClick()
-            compose.onNode(hasSetTextAction()).performTextInput("uname -srm; touch /tmp/desktop-input")
+            compose.onNode(hasSetTextAction()).performTextInput("uname -srm | tee /tmp/desktop-input")
             compose.onNodeWithText("↵").performClick()
             compose.onNodeWithContentDescription("桌面输入").performClick()
             assertOutput(host,
-                "for i in {1..25}; do test -f /tmp/desktop-input && break; sleep 1; done; test -f /tmp/desktop-input && echo INPUT-''OK",
+                "for i in {1..25}; do test -s /tmp/desktop-input && break; sleep 1; done; " +
+                    "test \"$(cat /tmp/desktop-input)\" = \"$(uname -srm)\" && echo INPUT-''OK",
                 "INPUT-OK")
             waitForDesktop(host, afterInput = true)
-            captureRenderedScreen("android-desktop.png")
+            compose.waitForIdle()
+            val desktop = compose.onNodeWithContentDescription("Linux 桌面").fetchSemanticsNode().boundsInWindow
+            captureRenderedScreen("android-desktop.png") { screen -> hasCommandOutput(screen, desktop) }
             compose.runOnUiThread {
                 compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
@@ -154,6 +158,22 @@ class GuestConsoleTest {
         }
     }
 
+    // The 1024 x 640 XTerm fixture has a banner at y=120 and a prompt at y=170.
+    // Both are already visible before input. Look for the next lines in the
+    // guest bitmap and independently in the letterboxed Android screenshot.
+    private fun hasCommandOutput(bitmap: Bitmap, bounds: Rect): Boolean {
+        val scale = minOf(bounds.width / 1024f, bounds.height / 640f)
+        val left = (bounds.center.x - 422f * scale).toInt()
+        val top = (bounds.center.y - 132f * scale).toInt()
+        val width = (800 * scale).toInt()
+        val height = (88 * scale).toInt()
+        if (left < 0 || top < 0 || width < 1 || height < 1 ||
+            left + width > bitmap.width || top + height > bitmap.height) return false
+        val pixels = IntArray(width * height)
+        bitmap.getPixels(pixels, 0, width, left, top, width, height)
+        return pixels.count { Color.green(it) > 150 } > pixels.size / 100
+    }
+
     private fun waitForDesktop(host: HostController, afterInput: Boolean = false) {
         val deadline = SystemClock.elapsedRealtime() + 60000
         val region = IntArray(800 * 160)
@@ -167,11 +187,13 @@ class GuestConsoleTest {
             val frame = host.desktop.value ?: continue
             if (frame === previous) continue
             previous = frame
-            frame.getPixels(region, 0, 800, 90, if (afterInput) 163 else 95, 800, 160)
-            if (region.count { Color.green(it) > 150 } > 250) {
-                ready = true
-                break
+            ready = if (afterInput) {
+                hasCommandOutput(frame, Rect(0f, 0f, frame.width.toFloat(), frame.height.toFloat()))
+            } else {
+                frame.getPixels(region, 0, 800, 90, 95, 800, 160)
+                region.count { Color.green(it) > 150 } > 250
             }
+            if (ready) break
         }
         previous?.let { image ->
             context.openFileOutput("linux-decoded.png", Context.MODE_PRIVATE).use {
