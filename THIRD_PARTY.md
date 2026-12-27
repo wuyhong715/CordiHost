@@ -13,6 +13,7 @@
 | [QEMU 11.1.4](https://download.qemu.org/qemu-11.1.4.tar.xz) | 软件模拟使用 Termux 的 `qemu-system-aarch64-headless`，作为独立应用进程运行，GPL-2.0。APK 内文件名为 `libcordiqemu.so`，许可证位于 `assets/terminal/licenses/qemu-GPL-2.0.txt`。[对应构建脚本和 Android 补丁](https://github.com/termux/termux-packages/tree/1a8bab60b7c0b9ec9fcecefd9f7f5d452af85f36/packages/qemu-system-x86-64-headless) 包含多个模拟目标，其中包括 AArch64。 |
 | QEMU 动态库 | 随包提供实际加载需要的库，包括 GLib、Pixman、libfdt、GnuTLS、GStreamer、PulseAudio 等。每个架构均从[锁定清单](scripts/termux-assets.json)逐包校验。对应[软件包源码地址及补丁](https://github.com/termux/termux-packages/tree/6f33d420d7071d3ae03abe24ceaba20b5535b69d/packages)和版权说明可按包名查询。附带运行时依赖不代表开启音频或远程桌面服务。 |
 | Debian GNU/Linux | 软件包清单写入 assets/guest/packages.txt。各软件包的版权说明保存在来宾系统 /usr/share/doc 中。源包可通过 [Debian Sources](https://sources.debian.org/) 或 [Debian Snapshot](https://snapshot.debian.org/) 按清单版本获取。 |
+| [libxcb](https://sources.debian.org/src/libxcb/) 和 [libjpeg-turbo](https://sources.debian.org/src/libjpeg-turbo/) | 来宾内的 [X11 抓图模块](guest/capture.c) 动态链接 Debian 提供的 libxcb、libxcb-shm 和 libturbojpeg。对应版本和许可见来宾的包清单与各包 copyright 文件。 |
 | Linux 内核 | 使用 Debian linux-image-arm64 的原版内核与模块，GPL-2.0，源码与打包配置见 [Debian Linux 源包](https://sources.debian.org/src/linux/)。 |
 | [HevSocks5Tunnel 2.21.0](https://github.com/heiher/hev-socks5-tunnel/tree/2.21.0) | MIT，使用上游静态 ARM64 Linux 可执行文件。构建时核对固定 SHA-256，[许可](guest/hev-socks5-tunnel.LICENSE)保存在来宾系统。仅在 Debian 内提供 TUN 转换。 |
 

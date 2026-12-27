@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 import sys
 
-from sparse import pack_disk
+from sparse import GzipMembers, pack_disk
 
 out = Path(sys.argv[1]).resolve()
 assets = out / 'guest'
@@ -21,15 +21,23 @@ manifest = {
 for name in ('kernel', 'initrd', 'root.img'):
     path = (out if name == 'root.img' else assets) / name
     digest = hashlib.sha256()
-    with path.open('rb') as src, gzip.open(assets / (name + '.chz'), 'wb', compresslevel=4) as dest:
+    with path.open('rb') as src, (assets / (name + '.chz')).open('wb') as archive:
         if name == 'root.img':
-            manifest['files'][name] = pack_disk(src, dest)
+            members = GzipMembers(archive)
+            entry = pack_disk(src, members)
+            members.flush()
+            entry['gzipMembers512K'] = members.sizes
+            manifest['files'][name] = entry
             continue
-        while chunk := src.read(1024 * 1024):
-            digest.update(chunk)
-            dest.write(chunk)
+        with gzip.GzipFile(fileobj=archive, mode='wb', compresslevel=4) as dest:
+            while chunk := src.read(1024 * 1024):
+                digest.update(chunk)
+                dest.write(chunk)
     manifest['files'][name] = {'length': path.stat().st_size, 'sha256': digest.hexdigest()}
     path.unlink()
 shutil.copyfile(out / 'packages.txt', assets / 'packages.txt')
 (assets / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+# Keep the per-member offset table out of the Actions log.
+entry = manifest['files']['root.img']
+entry['gzipMembers512K'] = len(entry['gzipMembers512K'])
 print(json.dumps(manifest, indent=2))

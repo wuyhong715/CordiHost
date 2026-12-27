@@ -13,6 +13,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  capture:
+    name: ARM64 · X11 pixels and capture timings
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: wuyhong715/CordiHost
+          ref: 88ec47b10ee121267d8652de4a0854e81855596b
+          path: baseline
+          sparse-checkout: guest/files
+          persist-credentials: false
+      - name: Compare the same Xvfb screen with CordiHost 0.3.0
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb python3-xlib python3-pil libxcb-shm0-dev libturbojpeg0-dev
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fPIC -shared -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+            -Wl,-z,relro,-z,now,-z,defs -o "$RUNNER_TEMP/cordi_capture.so" guest/capture.c -lxcb -lxcb-shm -lturbojpeg
+          /usr/bin/python3 -B scripts/benchmark-desktop.py --baseline baseline/guest/files/desktop.py \
+            --library "$RUNNER_TEMP/cordi_capture.so" --output capture.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-benchmark
+          path: capture.json
+          if-no-files-found: error
+
   guest:
     name: Debian ARM64 · boot, PTY and desktop
     runs-on: ubuntu-24.04-arm

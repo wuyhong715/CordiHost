@@ -92,12 +92,16 @@ internal class GuestStore(
                     replace("boot.version") { it.write(image.kernelVersion.toByteArray()) }
                 }
                 replace(entry.name) { output ->
-                    GZIPInputStream(context.assets.open("guest/${entry.name}.chz"), 128 * 1024).use { input ->
-                        unpackSparse(input, output, entry) { bytes ->
-                            val percent = ((finished + bytes) * 100 / total).coerceAtMost(99)
-                            if (percent != last) {
-                                last = percent
-                                progress("${entry.name} $percent")
+                    context.assets.open("guest/${entry.name}.chz").use { source ->
+                        val reader = entry.gzipMembers?.let { MemberInputStream(source, entry.packedSize, it) }
+                            ?: GZIPInputStream(source, 128 * 1024)
+                        reader.use { input ->
+                            unpackSparse(input, output, entry) { bytes ->
+                                val percent = ((finished + bytes) * 100 / total).coerceAtMost(99)
+                                if (percent != last) {
+                                    last = percent
+                                    progress("${entry.name} $percent")
+                                }
                             }
                         }
                     }

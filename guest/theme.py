@@ -180,8 +180,27 @@ def landscape():
     return sky
 
 
+def prepare_wallpapers(desktop, source, directory):
+    """Prepare the exact BGRX pixels the X11 root pixmap will need."""
+    import zlib
+    key = desktop.wallpaper_key(source)
+    if not key:
+        raise ValueError('bundled wallpaper exceeds the precomputation limit')
+    directory.mkdir(parents=True, exist_ok=True)
+    for width, height in desktop.MODES:
+        pixels = desktop.fitted_wallpaper(source, width, height)
+        asset = directory / f'{key}-{width}x{height}.z'
+        asset.write_bytes(zlib.compress(pixels))
+        if desktop.wallpaper_pixels(source, width, height, directory) != pixels:
+            raise ValueError(f'incorrect wallpaper pixels for {width}x{height}')
+
+
 if __name__ == '__main__':
     root = Path(sys.argv[1])
     controls(root)
     icons(root.parents[1] / 'icons')
     landscape().save(root / 'wall.png')
+    if len(sys.argv) == 3:
+        sys.path.insert(0, sys.argv[2])
+        import cordi_desktop
+        prepare_wallpapers(cordi_desktop, root / 'wall.png', Path(cordi_desktop.WALLPAPERS))

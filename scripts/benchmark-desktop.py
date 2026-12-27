@@ -17,7 +17,9 @@ import random
 import statistics
 import struct
 import subprocess
+import tempfile
 import time
+from unittest.mock import patch
 
 from PIL import Image
 from Xlib import display, X
@@ -50,6 +52,35 @@ def screen(width, height):
 def samples(times):
     return dict(ms=times, p50Ms=round(statistics.median(times), 4),
                 p95Ms=sorted(times)[math.ceil(len(times)*.95)-1])
+
+
+def wallpapers(current):
+    """Compare the shipped source PNG fit with its lossless prepared pixels."""
+    theme = load(Path(__file__).resolve().parents[1]/'guest/theme.py')
+    rows = []
+    with tempfile.TemporaryDirectory() as folder:
+        cache = Path(folder)
+        source = cache/'wall.png'
+        theme.landscape().save(source)
+        theme.prepare_wallpapers(current, source, cache)
+        fit = current.fitted_wallpaper
+        key = current.wallpaper_key(source)
+        with patch.object(current, 'fitted_wallpaper', side_effect=AssertionError('unexpected fallback')):
+            for w, h in current.MODES:
+                expected = fit(source, w, h)
+                fit_times, load_times = [], []
+                for i in range(12):
+                    for prepared in ((True, False) if i % 2 else (False, True)):
+                        start = time.monotonic_ns()
+                        data = current.wallpaper_pixels(source, w, h, cache) if prepared else fit(source, w, h)
+                        elapsed = (time.monotonic_ns()-start)/1e6
+                        assert data == expected
+                        (load_times if prepared else fit_times).append(round(elapsed, 4))
+                rows.append(dict(width=w, height=h, samePixels=True, fit=samples(fit_times),
+                                 prepared=samples(load_times), bytes=(cache/f'{key}-{w}x{h}.z').stat().st_size))
+        Image.new('RGB', (160, 100), (50, 80, 100)).save(source)
+        assert current.wallpaper_pixels(source, 720, 1200, cache) == fit(source, 720, 1200)
+    return rows
 
 
 def capture(old, current, library):
@@ -220,6 +251,7 @@ def main():
                   workload='Local Xvfb color bars and 12x24 edits every 171ms after 5s idle. '
                   'No VM, Android, transport or screen presentation.',
                   capture=capture(old, current, library), verifiedCrops=verify_crops(current, library),
+                  wallpapers=wallpapers(current),
                   changes=[])
     for module, lib in ((current, library), (old, None), (old, None), (current, library)):
         trial = changes(module, lib)

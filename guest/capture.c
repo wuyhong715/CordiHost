@@ -148,6 +148,23 @@ const unsigned char *capture_read(struct capture *cap, int box[4], int trim) {
     return cap->frame;
 }
 
+// The first Xvfb frame can be a blank root. Match the compatibility
+// reader's RGB extrema test without copying a whole screen into Python.
+int capture_painted(const struct capture *cap) {
+    if (!cap) return 0;
+    const unsigned char *p = cap->frame;
+    unsigned char lo[3] = {255, 255, 255}, hi[3] = {0, 0, 0};
+    const int pixels = cap->width * cap->height;
+    for (int i = 0; i < pixels; ++i, p += 4) {
+        for (int c = 0; c < 3; ++c) {
+            if (p[c] < lo[c]) lo[c] = p[c];
+            if (p[c] > hi[c]) hi[c] = p[c];
+            if (hi[c] - lo[c] >= 40) return 1;
+        }
+    }
+    return 0;
+}
+
 const unsigned char *capture_jpeg(struct capture *cap, int quality, unsigned long *length) {
     if (!cap || !length || cap->width < 1 || cap->height < 1 || quality < 1 || quality > 100)
         return NULL;

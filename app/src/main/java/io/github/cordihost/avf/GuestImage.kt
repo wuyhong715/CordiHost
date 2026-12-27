@@ -16,7 +16,8 @@ data class AssetSpec(
     val size: Long,
     val sha256: String,
     val packedSize: Long = size,
-    val packedSha256: String? = null
+    val packedSha256: String? = null,
+    val gzipMembers: List<Int>? = null
 )
 data class GuestImage(val params: String, val kernelVersion: String, val files: List<AssetSpec>) {
     companion object {
@@ -46,9 +47,16 @@ data class GuestImage(val params: String, val kernelVersion: String, val files: 
                     val packed = entry.getLong("packedLength")
                     val digest = entry.getString("packedSha256")
                     require(packed in 40L..size + 28 + (size / 65536L) * 12 && digest.matches(specDigest))
-                    AssetSpec(name, size, hash, packed, digest)
+                    val sizes = if (entry.has("gzipMembers512K")) {
+                        val index = entry.getJSONArray("gzipMembers512K")
+                        require(index.length().toLong() == (packed - 1) / MemberInputStream.MEMBER + 1)
+                        List(index.length()) { Math.toIntExact(index.getLong(it)) }.also {
+                            MemberInputStream.validate(packed, it)
+                        }
+                    } else null
+                    AssetSpec(name, size, hash, packed, digest, sizes)
                 } else {
-                    require(!entry.has("encoding"))
+                    require(!entry.has("encoding") && !entry.has("gzipMembers512K"))
                     AssetSpec(name, size, hash)
                 }
             }

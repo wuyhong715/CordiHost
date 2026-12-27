@@ -3,7 +3,7 @@ from pathlib import Path
 import importlib.util
 import queue
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 
 spec = importlib.util.spec_from_file_location('workstation', Path(__file__).parent/'files/desktop.py')
@@ -12,6 +12,31 @@ spec.loader.exec_module(desktop)
 
 
 class DisplayTest(unittest.TestCase):
+    def test_cached_wallpaper_requires_matching_source_and_bounded_pixels(self):
+        import tempfile
+        import zlib
+        with tempfile.TemporaryDirectory() as root, patch.object(desktop, 'fitted_wallpaper',
+                                                                 return_value=b'custom') as fit:
+            source = Path(root) / 'wall.png'
+            source.write_bytes(b'wallpaper version A')
+            prepared = Path(root) / f'{desktop.wallpaper_key(source)}-8x6.z'
+            pixels = bytes(range(8 * 6 * 4))
+            data = zlib.compress(pixels)
+            prepared.write_bytes(data)
+            self.assertEqual(desktop.wallpaper_pixels(source, 8, 6, root), pixels)
+            fit.assert_not_called()
+            for bad in (b'', b'bad', data[:-1], data + b'extra',
+                        zlib.compress(pixels[:-1]), zlib.compress(b'0' * 100000)):
+                prepared.write_bytes(bad)
+                self.assertEqual(desktop.wallpaper_pixels(source, 8, 6, root), b'custom')
+            prepared.write_bytes(data)
+            self.assertEqual(desktop.wallpaper_pixels(source, 6, 8, root), b'custom')
+            source.write_bytes(b'wallpaper version B')
+            self.assertEqual(desktop.wallpaper_pixels(source, 8, 6, root), b'custom')
+            source.write_bytes(b'X' * (256 * 1024 + 1))
+            self.assertIsNone(desktop.wallpaper_key(source))
+            self.assertEqual(desktop.wallpaper_pixels(source, 8, 6, root), b'custom')
+
     def test_atom_ids_are_reused_only_within_the_same_x_server(self):
         d = desktop.Desktop(lambda *_: None)
         try:

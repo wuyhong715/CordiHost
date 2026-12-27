@@ -27,6 +27,47 @@ CLIP_LIMIT = 8192
 DEVNULL = subprocess.DEVNULL
 QUALITIES = (86, 72, 54, 28)
 MAX_JPEG = 1500000
+WALLPAPERS = '/usr/local/share/cordihost/wallpapers'
+
+
+def wallpaper_key(path):
+    # Only the small, bundled PNG has prepared versions. Do not hash large
+    # user replacements, and never use a stale crop for a different source.
+    import hashlib
+    with open(path, 'rb') as source:
+        data = source.read(256 * 1024 + 1)
+    if len(data) <= 256 * 1024:
+        return hashlib.sha256(data).hexdigest()
+
+
+def fitted_wallpaper(path, width, height):
+    from PIL import Image, ImageOps
+    try:
+        with Image.open(path) as source:
+            if source.width * source.height > 16000000:
+                raise ValueError('background too large')
+            picture = ImageOps.fit(source.convert('RGB'), (width, height),
+                                   method=Image.Resampling.BILINEAR, centering=(0.68, 0.5))
+            return picture.tobytes('raw', 'BGRX')
+    except Image.DecompressionBombError as error:
+        raise ValueError('background too large') from error
+
+
+def wallpaper_pixels(path, width, height, directory=WALLPAPERS):
+    import zlib
+    key = wallpaper_key(path)
+    if key:
+        try:
+            size = width * height * 4
+            with open(os.path.join(directory, f'{key}-{width}x{height}.z'), 'rb') as prepared:
+                decoder = zlib.decompressobj()
+                # A zlib stream can be slightly larger than its input.
+                pixels = decoder.decompress(prepared.read(size + size // 100 + 64), size + 1)
+                if decoder.eof and not decoder.unused_data and len(pixels) == size:
+                    return pixels
+        except (OSError, zlib.error):
+            pass
+    return fitted_wallpaper(path, width, height)
 
 
 def region(rectangles, width, height):
@@ -69,18 +110,20 @@ class SharedCapture:
         lib.capture_close.restype = None
         lib.capture_read.argtypes = [c.c_void_p, c.POINTER(c.c_int), c.c_int]
         lib.capture_read.restype = c.c_void_p
+        lib.capture_painted.argtypes = [c.c_void_p]
+        lib.capture_painted.restype = c.c_int
         lib.capture_jpeg.argtypes = [c.c_void_p, c.c_int, c.POINTER(c.c_ulong)]
         lib.capture_jpeg.restype = c.c_void_p
         self.session = lib.capture_open(screen.encode('ascii'), root)
         if not self.session:
             raise OSError('shared capture unavailable')
 
-    def read(self, area, direct, trim=False):
+    def read(self, area, direct, trim=False, initial=False):
         box = (self.c.c_int * 4)(*area)
         pixels = self.lib.capture_read(self.session, box, int(trim))
         if not pixels:
             raise OSError('shared capture failed')
-        if box[2] == 0:
+        if box[2] == 0 or (initial and not self.lib.capture_painted(self.session)):
             return None, None
         if not direct or (trim and box[2]*box[3] <= 150000):
             return tuple(box), self.c.string_at(pixels, 4 * box[2] * box[3])
@@ -450,24 +493,19 @@ class Desktop:
     def _wallpaper(self, width, height):
         # Install a pixmap of this exact size. With a persistent icewmbg the
         # old root pixmap can instead be tiled after a live RandR rotation.
-        from PIL import Image, ImageOps
         from Xlib import X
         try:
             path = os.path.expanduser('~/.icewm/themes/Cordi/wall.png')
             stat = os.stat(path)
-            key = (width, height, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            key = (width, height, stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
             if key in self.backgrounds:
                 self.backgrounds.move_to_end(key)
                 self.root.change_attributes(background_pixmap=self.backgrounds[key])
                 self.root.clear_area()
                 self.display.sync()
                 return
-            with Image.open(path) as source:
-                if source.width * source.height > 16000000:
-                    raise ValueError('background too large')
-                picture = ImageOps.fit(source.convert('RGB'), (width, height),
-                                       method=Image.Resampling.BILINEAR, centering=(0.68, 0.5))
-        except (OSError, ValueError, Image.DecompressionBombError):
+            pixels = wallpaper_pixels(path, width, height)
+        except (OSError, ValueError):
             self.root.change_attributes(background_pixel=0x122a36)
             self.root.clear_area()
             return
@@ -475,7 +513,6 @@ class Desktop:
         gc = surface.create_gc()
         try:
             stride = width * 4
-            pixels = picture.tobytes('raw', 'BGRX')
             rows = (240 * 1024) // stride  # stay below a core X11 request
             for y in range(0, height, rows):
                 end = min(y + rows, height)
@@ -626,20 +663,21 @@ class Desktop:
         return region(bounds, *self.mode)
 
     def _grab(self, area):
-        from PIL import Image
-        from Xlib import X, display
         raw = None
         if isinstance(self.capture, SharedCapture):
             try:
                 patch = area[2:] != self.mode
-                area, raw = self.capture.read(area, self.painted, trim=patch)
-                if not area or (self.painted and (not patch or area[2]*area[3] > 150000)):
+                area, raw = self.capture.read(area, True, trim=patch, initial=not self.painted)
+                if not area or not patch or area[2]*area[3] > 150000:
                     return area, raw
             except OSError:
+                from Xlib import display
                 self.capture.close()
                 self.capture = display.Display(os.environ['DISPLAY'])
+        from PIL import Image
         x, y, w, h = area
         if raw is None:
+            from Xlib import X
             raw = self.capture.screen().root.get_image(x, y, w, h, X.ZPixmap, 0xffffffff).data
         image = Image.frombytes('RGB', (w, h), raw, 'raw', 'BGRX')
         if not self.painted and all(hi-lo < 40 for lo, hi in image.getextrema()):

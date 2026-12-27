@@ -85,7 +85,7 @@ chmod 755 "$root"/usr/local/sbin/cordi-*
 cp /src/files/bashrc "$root/etc/skel/.bashrc"
 cp -r /src/files/icewm "$root/etc/skel/.icewm"
 cp /src/theme.py "$root/tmp/cordi-theme.py"
-chroot "$root" python3 -I /tmp/cordi-theme.py /etc/skel/.icewm/themes/Cordi
+chroot "$root" python3 -I /tmp/cordi-theme.py /etc/skel/.icewm/themes/Cordi /usr/local/lib
 cp "$root/etc/skel/.icewm/themes/Cordi/wall.png" "$root/etc/skel/Pictures/青岚.png"
 rm "$root/tmp/cordi-theme.py"
 chroot "$root" useradd -m -s /bin/bash cordi

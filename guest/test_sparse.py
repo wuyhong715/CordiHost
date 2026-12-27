@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 from io import BytesIO
 from pathlib import Path
@@ -11,6 +12,24 @@ spec.loader.exec_module(sparse)
 
 
 class SparseTest(unittest.TestCase):
+    def test_members_decode_together_and_individually_even_across_sparse_headers(self):
+        n = sparse.MEMBER
+        source = b'A' * n + b'B' * (n + 1) + b'C' * (2 * n - 1) + b'tail'
+        for data in (source, source[:-4], source[:67]):
+            output = BytesIO()
+            members = sparse.GzipMembers(output)
+            for offset in range(0, len(data), n + 3):
+                block = data[offset:offset+n+3]
+                self.assertEqual(members.write(block), len(block))
+                self.assertLess(len(members.pending), n)
+            members.flush()
+            self.assertEqual(gzip.decompress(output.getvalue()), data)
+            self.assertEqual(len(members.sizes), (len(data) + n - 1) // n)
+            output.seek(0)
+            for i, size in enumerate(members.sizes):
+                self.assertEqual(gzip.decompress(output.read(size)), data[i*n:(i+1)*n])
+            self.assertFalse(output.read())
+
     def test_zero_runs_preserve_data_across_extents(self):
         block = 65536
         hole = bytes(block)

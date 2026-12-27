@@ -79,6 +79,14 @@ class SparseDiskTest {
         val root = files.getJSONObject("root.img")
         root.put("encoding", "android-sparse-v1").put("packedLength", 600L).put("packedSha256", "a".repeat(64))
         assertEquals(600L, read().files.last().packedSize)
+        assertNull(read().files.last().gzipMembers)
+        root.put("gzipMembers512K", org.json.JSONArray("[249]"))
+        assertEquals(listOf(249), read().files.last().gzipMembers)
+        for (bad in listOf("[]", "[10]", "[9999999]", "[200, 49]")) {
+            root.put("gzipMembers512K", org.json.JSONArray(bad))
+            assertThrows(IllegalArgumentException::class.java) { read() }
+        }
+        root.remove("gzipMembers512K")
         root.put("packedLength", Long.MAX_VALUE)
         assertThrows(IllegalArgumentException::class.java) { read() }
         root.put("packedLength", 600L).put("packedSha256", "missing")
