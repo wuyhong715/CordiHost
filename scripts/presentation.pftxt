@@ -1,5 +1,5 @@
-# One bounded recording around the four X11 rounds on the Actions AVD.
-duration_ms: 75000
+# Two sets of four X11 rounds on the Actions AVD.
+duration_ms: 135000
 buffers { size_kb: 98304 fill_policy: RING_BUFFER }
 buffers { size_kb: 8192 fill_policy: RING_BUFFER }
 data_sources {

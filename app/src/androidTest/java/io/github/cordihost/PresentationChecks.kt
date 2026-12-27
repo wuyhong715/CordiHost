@@ -28,6 +28,7 @@ internal fun checkPresentation(
     }
     shell("echo '$payload' | base64 -d >/tmp/paint.py && echo PAINT-''READY", "PAINT-READY")
     val results = JSONArray()
+    val scrollResults = JSONArray()
     val meter = host.performance
     val run = host.state.value.runId
     fun pump(ms: Long) {
@@ -45,8 +46,13 @@ internal fun checkPresentation(
         Log.i("CordiCheck", "BeginPresentationTrace")
         compose.waitUntil(15_000) { Trace.isEnabled() }
     }
-    // Both paths have already rendered the same Thunar window.
-    for ((index, gl) in listOf(true, false, false, true).withIndex()) {
+    // Both paths have already rendered the same Thunar window. Use the
+    // same order for the small patch and the scrolling text workload.
+    val order = listOf(true, false, false, true)
+    for ((index, gl) in (order + order).withIndex()) {
+        val scrolling = index >= order.size
+        val round = index % order.size + 1
+        val series = if (scrolling) "CordiHost.Scroll" else "CordiHost"
         compose.runOnUiThread { host.preferGles(gl) }
         compose.waitUntil(15_000) { meter.graphics.value.active == gl }
         val path = "/tmp/paint-$index"
@@ -58,7 +64,7 @@ internal fun checkPresentation(
         val mode = if (gl) "GLES" else "Canvas"
         val time = SystemClock.elapsedRealtimeNanos()
         val cpu = Process.getElapsedCpuTime()
-        Trace.beginSection("CordiHost.$mode.${index + 1}")
+        Trace.beginSection("$series.$mode.$round")
         try {
             compose.runOnUiThread { host.keys("touch $path-go\r") }
             pump(6600L)
@@ -76,7 +82,11 @@ internal fun checkPresentation(
         assertTrue(frames > 0 && draws > 0)
         assertEquals(gl, b.swaps > a.swaps)
         assertEquals(run, host.state.value.runId)
-        shell("test -e $path-done && echo PAINTED-''$index", "PAINTED-$index")
+        shell("for i in {1..30}; do test -e $path-done && break; sleep .2; done; " +
+            "test -e $path-done && echo PAINTED-''$index", "PAINTED-$index")
+        // Allow the final damage to arrive even on a slow runner. This is
+        // outside the timed section and cannot improve the recorded counts.
+        pump(400L)
         // Verify the final emerald block from the Android compositor,
         // including SurfaceView, before destroying the guest window.
         val center = compose.onNodeWithContentDescription("Linux 桌面").fetchSemanticsNode().boundsInWindow.center
@@ -85,20 +95,25 @@ internal fun checkPresentation(
         screenshot.recycle()
         assertTrue("Missing final paint ${color.toUInt().toString(16)}",
             Color.green(color) > 195 && Color.red(color) < 110 && Color.blue(color) in 135..200)
-        val row = JSONObject().put("round", index + 1).put("path", mode)
-            .put("driver", b.graphics.driver).put("x11Edits", 60).put("elapsedMs", (end - time) / 1_000_000)
+        if (index == order.size) captureDiagnostic("desktop-scroll.png")
+        val row = JSONObject().put("round", round).put("path", mode)
+            .put("driver", b.graphics.driver).put("x11Edits", if (scrolling) 120 else 60)
+            .put("elapsedMs", (end - time) / 1_000_000)
             .put("startElapsedNs", time).put("endElapsedNs", end)
             .put("processCpuMs", endCpu - cpu).put("received", frames).put("draws", draws)
+            .put("imageBytes", after.imageBytes - before.imageBytes)
             .put("patches", after.patches - before.patches)
             .put("patchCopyBytes", after.patchBytesWritten - before.patchBytesWritten)
             .put("textureBytes", b.bytes - a.bytes).put("textureFullEquivalentBytes", b.fullBytes - a.fullBytes)
             .put("swaps", b.swaps - a.swaps).put("clipped", b.clipped - a.clipped).put("rebuilds", b.rebuilds - a.rebuilds)
             .put("finalPixel", color.toUInt().toString(16))
-        results.put(row)
-        Log.i("CordiCheck", "X11 presentation $row")
+        if (scrolling) scrollResults.put(row) else results.put(row)
+        Log.i("CordiCheck", "X11 presentation $series $row")
         shell("touch $path-close; until test -e $path-closed; do sleep .2; done; echo CLOSED-''$index", "CLOSED-$index")
     }
-    test.targetContext.openFileOutput("presentation.json", Context.MODE_PRIVATE).bufferedWriter().use {
-        it.write(results.toString(2))
+    for ((file, rows) in listOf("presentation" to results, "scroll" to scrollResults)) {
+        test.targetContext.openFileOutput("$file.json", Context.MODE_PRIVATE).bufferedWriter().use {
+            it.write(rows.toString(2))
+        }
     }
 }

@@ -115,8 +115,14 @@ class ConsoleView(
                 else -> return@collectLatest
             }
             while (true) {
+                val wasReplay = current.output.replaying
                 val bytes = current.output.next()
                 if (current !== page.value) return@collectLatest
+                // Use the same ordered channel as the data. '!' cannot
+                // start a base64 block on WebViews without ArrayBuffer.
+                if (current.output.replaying != wasReplay) {
+                    current.reply.postMessage(if (current.output.replaying) "!replay" else "!live")
+                }
                 post(bytes)
             }
         }

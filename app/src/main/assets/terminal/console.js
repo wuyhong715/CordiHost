@@ -18,6 +18,21 @@ term.open(root);
 const send = (type, data) => CordiConsole.postMessage(JSON.stringify({type, data}));
 term.onData(data => send('input', data));
 term.onResize(({cols, rows}) => send('size', [cols, rows]));
+// A new WebView rebuilds the screen from the PTY history. Answering an old
+// cursor query again would type the reply into whichever program runs now.
+// Intercept reports at the parser, so keys and paste still work during replay.
+let replaying = false;
+for (const id of [
+    {final: 'n'}, {prefix: '?', final: 'n'}, // device status, cursor position
+    {final: 'c'}, {prefix: '>', final: 'c'}, // device attributes
+    {intermediates: '$', final: 'p'}, {prefix: '?', intermediates: '$', final: 'p'}
+]) {
+    term.parser.registerCsiHandler(id, () => replaying);
+}
+term.parser.registerDcsHandler({intermediates: '$', final: 'q'}, () => replaying);
+for (const id of [4, 10, 11, 12]) {
+    term.parser.registerOscHandler(id, data => replaying && data.split(';').includes('?'));
+}
 const resize = () => {
     // Some Android WebViews initially resolve percentage heights against a
     // zero-height document. Use the viewport, including IME/rotation changes.
@@ -58,7 +73,11 @@ window.output = (data) => {
     const current = ++sequence;
     term.write(bytes, () => send('written', current));
 };
-CordiConsole.onmessage = event => window.output(event.data);
+CordiConsole.onmessage = ({data}) => {
+    if (data === '!replay') replaying = true;
+    else if (data === '!live') replaying = false;
+    else window.output(data);
+};
 window.focusInput = () => term.focus();
 resize();
 send('ready', true);

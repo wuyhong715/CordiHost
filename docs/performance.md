@@ -30,6 +30,30 @@ P50 是中位数，P95 用来观察较慢的那部分操作。各项耗时保留
 for i in {1..80}; do printf "\rframe %03d" "$i"; read -t 0.1 -n 1; done; echo finished
 ```
 
+### 在 Debian 中复测锁屏和桌面
+
+下载 [cordi-check.py](../scripts/cordi-check.py)，通过「文件交换 → 从手机导入」放进 Debian 的 `~/Share`。脚本可直接用内置 Python 运行，不需要额外权限。
+
+- 在安卓的 Debian 终端选「锁屏运行 → 30 分钟」，执行 `python3 ~/Share/cordi-check.py power`。等第一行计数出现后熄屏约 70 秒。程序每 5 秒输出一行，默认运行 90 秒。对照手机以外的时钟检查计数和间隔，因为来宾时钟也可能暂停。完成后可选「省电」提前结束唤醒。
+- 在桌面 XTerm 执行 `python3 ~/Share/cordi-check.py display --hz 30 --seconds 15`。看移动色块是否连贯，轻点测试区域可中止。按「GPU 优先、兼容模式、兼容模式、GPU 优先」各测一轮，对比面板读数。脚本报告 X11 绘制次数和间隔，实际显示还受到抓图、传输和合成影响。
+
+### 检查划掉任务后能否继续运行
+
+在工作区选择「本机」，点闪电设定 30 分钟，打开终端并执行下面的命令。它在本机主目录中新建一个独立的计数文件，并显示文件名。结束后可删除这个测试文件。
+
+```sh
+sh -c 'f=$(mktemp "$HOME/cordi-pulse.XXXXXX") || exit 1
+echo "$f"
+i=0
+while [ "$i" -lt 120 ]; do
+  i=$((i+1))
+  echo "$i $$ $(date +%s)" | tee -a "$f"
+  sleep 1
+done'
+```
+
+记住第一列计数和第二列进程号。从最近任务中划掉 CordiHost，熄屏约一分钟，再解锁并从图标打开。正常情况下，计数会继续增加，进程号不变。第三列是设备上的秒数，用来核对执行间隔。选「恢复省电」后，亮屏时计数仍应继续。系统设置里的「强行停止」会结束整个应用，请勿用它模拟划掉任务。
+
 ## 优化覆盖的路径
 
 - **桌面刷新**　前台有一个待处理的画面请求。来宾等待 XDamage 事件，空闲约 2.5 秒回复一次心跳，有输入时可立即处理。离开桌面时撤回等待。连续变化时，检测到活跃 GL 渲染器后，软件模拟和 AVF 的最短请求间隔分别为 33 和 17 毫秒。已识别的软件渲染器和 Canvas 路径仍为 66 和 33 毫秒。这些是请求节奏上限，实际速度还取决于来宾、传输、解码和系统合成。
@@ -40,7 +64,7 @@ for i in {1..80}; do printf "\rframe %03d" "$i"; read -t 0.1 -n 1; done; echo fi
 - **传输**　新旧系统协商后才启用二进制。控制台上行会转义 Linux hvc0 拦截的 Ctrl-O 及转义符本身，重复数据导致膨胀时退回原编码。软件模拟可将画面和文件回复分别发往应用私有的 Unix 套接字，AVF 仍共享控制台。连续交互消息每 8 条给排队的大块数据一次发送机会。
 - **文件回读**　0.5.0 软件模拟来宾可协商 `reply-port-v1`，使用支持流量控制的 virtserialport 返回文件数据。通道只接受含请求编号的二进制文件回复。每块最多 64 KiB，同时最多 4 块。显示通道和文件回复通道可以独立降级。文件回复通道中途断开会丢弃不完整的块，界面可重新发起导出。软件模拟的旧盘或未启用该通道时每块最多 4092 字节。支持 `share-v2` 的来宾仍做整份文件 SHA-256 校验。
 - **文件导入**　来宾支持 `upload-zlib-v1` 和 `share-v2` 时，Android 对 4 至 64 KiB 的数据块尝试快速 zlib 压缩。含长度字段的压缩块最多占原始数据的 7/8，否则发送原始块，接下来 448 KiB 左右也跳过压缩。来宾对每块限制解压长度并拒绝尾随内容。文件提交前仍校验原始字节的 SHA-256，进度也按原始大小计算。导出、网络和终端不经过这个压缩器。
-- **终端与开机**　终端按 16 KiB 分页分配历史，每个标签最多 2 MiB。新输出到达才唤醒 WebView，上一块解析完再发下一块。内置终端默认用常亮光标。新版镜像在构建时预编译桥接模块，精简早期硬件数据库并使用 LZ4 初始内存盘。
+- **终端与开机**　终端按 16 KiB 分页分配历史，每个标签最多 2 MiB。新输出到达才唤醒 WebView，上一块解析完再发下一块。恢复终端时区分已解析的历史和后台新增的内容，避免把旧的光标位置回复输入到当前程序。内置终端默认用常亮光标。新版镜像在构建时预编译桥接模块，精简早期硬件数据库并使用 LZ4 初始内存盘。
 - **壁纸与首帧**　镜像为默认壁纸预先生成 8 种分辨率的无损像素。内容更改、数据损坏或缓存缺失时从源图重新缩放。第一次抓图在共享缓冲中检查画面是否已绘制，避免为检查纯色空屏把整帧复制到 Python。
 - **首次部署**　系统盘分段压缩，按设备最多同时解压两段。单线程按原顺序校验并写入。三个可复用的段缓冲区最多占约 3 MiB，另有解码库和读写缓冲开销。复用已有系统盘时跳过解压。
 
@@ -57,7 +81,8 @@ for i in {1..80}; do printf "\rframe %03d" "$i"; read -t 0.1 -n 1; done; echo fi
 | `software-evidence/software-power.json` | 拒绝通知权限，内置 QEMU 启动 Debian，打开文件管理器后熄屏。检查终端连续输出、桌面暂停取帧、唤醒后同一会话应答。普通提交测试约 6.5 秒。在 Actions 的 Run workflow 中勾选 `power_soak` 会使用真实的 30 分钟时长，亮屏前检查计时结束、唤醒锁释放和会话存续。模拟器不强制进入 Doze。 |
 | `device-evidence/gles.json` | 真正的 ES 2.0 离屏缓冲，8 次预热后 48 次 12 × 24 更新。以 glReadPixels 和独立位图逐像素比较手机与 1080p 输出。计时包含生成快照和调用 GL，不含窗口合成。 |
 | `device-evidence/presentation.json` | 同一 Debian 会话中按 GL、Canvas、Canvas、GL 顺序运行四轮。每轮 X11 窗口产生 60 次 96 × 36 更新，最后比对 Android 截图中心像素。计时含测试框架，CPU 时间只计应用进程。两条路径的绘制计数点不同，不能直接换算为屏幕显示帧率。 |
-| `device-evidence/presentation.perfetto-trace` | 在隔离的模拟器上录制约 75 秒。用 Perfetto 打开后搜索 `CordiHost.GLES.1`、`CordiHost.Canvas.2`、`CordiHost.Canvas.3`、`CordiHost.GLES.4`，分别查看四个区间的应用主线程、CordiDisplay、RenderThread 和系统 SurfaceFlinger。计时标记只在测试包中。 |
+| `device-evidence/scroll.json` | 在同一会话里按相同顺序再测四轮文本滚动。在 X11 中预绘制 50 行文本，每轮移动 576 × 304 的可视区域 120 次，每次 4 像素，目标间隔 50 毫秒。最后核对安卓合成画面中心的绿色标记。该负载测量抓图到桌面显示的路径，预绘制不计时。 |
+| `device-evidence/presentation.perfetto-trace` | 在隔离的模拟器上录制约 135 秒。用 Perfetto 搜索 `CordiHost.GLES.1`、`CordiHost.Canvas.2`、`CordiHost.Canvas.3`、`CordiHost.GLES.4`，滚动测试的标记多一段 `Scroll`，例如 `CordiHost.Scroll.GLES.1`。可查看应用主线程、CordiDisplay、RenderThread 和系统 SurfaceFlinger。计时标记只在测试包中。 |
 | `device-evidence/tiles.json` | Android 15 x86_64 模拟器上交替执行旧版全图复制与新版分块合成，8 次预热后记录 48 次 12 × 24 更新。目标位图字节数为新生成的 ARGB 像素面积乘 4，不含对象、纹理、解码和 GPU 工作。检查最终图像逐像素一致。 |
 | `device-evidence/progress.txt` | 搜索 `Inflate and hash`，查看同一份 APK 前 128 MiB 稀疏数据的解压和 SHA-256 耗时。顺序、并行各三次，结果摘要必须一致。这部分不写磁盘，完整的初次部署另测。 |
 | 两组设备测试的 `progress.txt` | 搜索 `Upload sample`，同一 APK 用内置 xterm.js 和等长伪随机字节交替测量原始、自动两种上传模式，每种三轮。从发起上传到来宾确认保存为止。每轮另做完整回读核对，`payload` 只计文件块正文，含压缩块长度字段。33 MiB 测试使用重复填充数据，仅用于检验大文件完整性。`dedicatedReadBytes` 应为内置 QEMU 的完整回读长度或共享控制台上的 0。 |

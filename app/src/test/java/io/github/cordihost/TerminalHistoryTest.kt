@@ -109,4 +109,59 @@ class TerminalHistoryTest {
         history.append(byteArrayOf(3))
         assertArrayEquals(byteArrayOf(3), withTimeout(3000) { first.await() })
     }
+
+    @Test fun onlyAcknowledgedBytesAreReplayWhenAViewIsRecreated() = runBlocking {
+        val history = TerminalHistory()
+        history.append("old\u001b[6n".toByteArray())
+        history.after(0) // Reading for a test or diagnostic is not a terminal acknowledgement.
+        val first = TerminalOutput(history)
+        assertEquals("old\u001b[6n", String(first.next()))
+        assertFalse(first.replaying)
+        first.acknowledge(2)
+        assertEquals(0L, history.parsedThrough)
+        first.acknowledge(1)
+        history.append("new\u001b[6n".toByteArray())
+        assertEquals("new\u001b[6n", String(first.next()))
+        // This write never finished. It must still be allowed to request a reply.
+        val replacement = TerminalOutput(history)
+        assertEquals("old\u001b[6n", String(replacement.next()))
+        assertTrue(replacement.replaying)
+        replacement.acknowledge(1)
+        assertEquals("new\u001b[6n", String(replacement.next()))
+        assertFalse(replacement.replaying)
+        replacement.acknowledge(2)
+        assertEquals(14L, history.parsedThrough)
+    }
+
+    @Test fun replaySurvivesPageBoundariesAndWrappingButNeverConsumesNewBytes() = runBlocking {
+        val history = TerminalHistory(40_000)
+        val first = TerminalOutput(history)
+        history.append(ByteArray(40_000) { 1 })
+        repeat(2) { index ->
+            first.next()
+            first.acknowledge(index + 1L)
+        }
+        history.append(ByteArray(100) { 2 })
+        val resumed = TerminalOutput(history)
+        assertArrayEquals(ByteArray(32768) { 1 }, resumed.next())
+        assertTrue(resumed.replaying)
+        resumed.acknowledge(1)
+        assertEquals(40_000L, history.parsedThrough)
+        assertArrayEquals(ByteArray(39_900 - 32768) { 1 }, resumed.next())
+        assertTrue(resumed.replaying)
+        resumed.acknowledge(2)
+        assertArrayEquals(ByteArray(100) { 2 }, resumed.next())
+        assertFalse(resumed.replaying)
+        resumed.acknowledge(3)
+
+        val evicted = TerminalOutput(history)
+        history.append(ByteArray(45_000) { 3 })
+        assertArrayEquals(ByteArray(32768) { 3 }, evicted.next())
+        assertFalse(evicted.replaying)
+        history.clear()
+        history.append("prompt".toByteArray())
+        val cleared = TerminalOutput(history)
+        assertEquals("prompt", String(cleared.next()))
+        assertFalse(cleared.replaying)
+    }
 }

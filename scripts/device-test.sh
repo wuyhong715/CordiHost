@@ -14,13 +14,13 @@ capture() {
         browser-debug picker-debug incoming-debug software-terminal software-desktop software-debug software-home software-device \
         software-tabs software-progress \
         desktop-picker desktop-settings desktop-performance desktop-portrait desktop-fullscreen desktop-keyboard desktop-windows desktop-files \
-        desktop-editor desktop-software desktop-clipboard desktop-images desktop-file-copy desktop-maximized \
+        desktop-editor desktop-software desktop-clipboard desktop-images desktop-file-copy desktop-maximized desktop-scroll \
         desktop-installed desktop-geany desktop-debug; do
         if adb shell run-as io.github.cordihost test -s "files/$file.png"; then
             adb exec-out run-as io.github.cordihost cat "files/$file.png" > "evidence/$file.png"
         fi
     done
-    for file in tiles gles power presentation software-power; do
+    for file in tiles gles power presentation scroll software-power; do
         if adb shell run-as io.github.cordihost test -s "files/$file.json"; then
             adb exec-out run-as io.github.cordihost cat "files/$file.json" > "evidence/$file.json"
         fi
@@ -28,6 +28,28 @@ capture() {
     if [[ -n "${guest_pid:-}" ]]; then kill "$guest_pid" 2>/dev/null || true; fi
 }
 trap capture EXIT
+# A cold API 35 image can get stuck in a Pixel Launcher ANR before we
+# install anything. Only restart a disposable hosted runner's empty AVD.
+# Keep the original failure as evidence. Do not retry an installed APK.
+restart_empty_emulator() {
+    local packages
+    [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || return 1
+    [[ "$(adb get-serialno)" == emulator-* && "$(adb shell getprop ro.kernel.qemu)" == 1 ]] || return 1
+    packages=$(adb shell pm list packages io.github.cordihost)
+    [[ -z "$packages" ]] || return 1
+    adb exec-out screencap -p > evidence/before-install-launcher.png
+    echo "Pixel Launcher unresponsive before installation, restarting the empty emulator once" | tee -a evidence/launcher.txt
+    adb reboot
+    timeout 45 adb wait-for-disconnect
+    timeout 120 adb wait-for-device
+    local start=$SECONDS
+    until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null)" == 1 ]]; do
+        (( SECONDS - start < 180 )) || return 1
+        sleep 2
+    done
+    adb shell cmd package wait-for-background-handler --timeout 45000
+}
+
 # On API 35, boot completion and empty PackageManager handlers can both
 # precede HOME finishing its broadcast backlog. Require four quiet samples
 # and the launcher's focused window. Never dismiss an ANR or retry a test.
@@ -51,6 +73,13 @@ wait_for_launcher() {
                 -c android.intent.category.HOME | tr -d '\r' | tail -n 1)
             launcher=${home%%/*}
             focus=$(adb shell dumpsys window displays | grep 'mCurrentFocus=' || true)
+            if [[ "$stage" == before-install && "$launcher" == com.google.android.apps.nexuslauncher &&
+                  "$focus" == *"Application Not Responding: $launcher}"* ]] && (( quiet >= 10 )); then
+                echo "$stage $focus" | tee -a evidence/launcher.txt
+                restart_empty_emulator
+                wait_for_launcher after-reboot
+                return
+            fi
             if [[ "$home" == ?*/?* && "$home" != *FallbackHome && "$launcher" != android &&
                   "$focus" == *" $launcher/"* ]]; then
                 echo "$stage launcher ready after $((SECONDS - start)) s ($home)" | tee -a evidence/launcher.txt
@@ -130,7 +159,7 @@ trace_pid=$!
 adb shell am instrument -w -r -e notClass "$test_class" -e projectFixture "$fixture" \
     -e cordiScreenTest true -e cordiTrace true "$runner" | tee evidence/device.txt
 grep -Eq 'OK \([1-9][0-9]* tests?\)' evidence/device.txt
-for file in power gles presentation; do
+for file in power gles presentation scroll; do
     adb shell run-as io.github.cordihost test -s "files/$file.json"
 done
 timeout 120 tail --pid="$trace_pid" -f /dev/null

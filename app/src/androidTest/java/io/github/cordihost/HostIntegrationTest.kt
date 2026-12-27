@@ -76,6 +76,7 @@ class HostIntegrationTest {
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         compose.activityRule.scenario.recreate()
         awaitVisible("READY-PTY")
+        verifyTerminalReportsOnRestore()
         assertEquals(run, host.state.value.runId)
         verifyNativeTabs(lines[1])
         verifyProjectTools()
@@ -94,6 +95,44 @@ class HostIntegrationTest {
         compose.onNodeWithText("停止").performClick()
         compose.waitUntil(10000) { host.state.value.phase == Phase.IDLE }
         assertTrue(result.exists())
+    }
+
+    // A foreground reader (e.g. a running agent) must not get old cursor
+    // replies as keystrokes when Android reconstructs the terminal screen.
+    private fun verifyTerminalReportsOnRestore() {
+        val result = File(context.filesDir, "home/replies-${SystemClock.elapsedRealtime()}.txt")
+        fun paste(line: String) {
+            val root = compose.activity.window.decorView
+            compose.runOnUiThread {
+                checkNotNull(webView(root)).evaluateJavascript("term.paste('$line\\r')", null)
+            }
+        }
+        try {
+            val read = "IFS= read -r value; printf '%s\\n' \"\$value\" >> ${result.name}"
+            compose.runOnUiThread {
+                host.keys("stty -echo; printf '\\033[6n'; echo DSR-''FIRST; $read; " +
+                    "echo DSR-''WAIT; $read; printf '\\033[6n'; echo DSR-''LAST; $read; " +
+                    "stty echo; echo DSR-''DONE\r")
+            }
+            awaitVisible("DSR-FIRST")
+            paste("")
+            awaitVisible("DSR-WAIT")
+            compose.activityRule.scenario.recreate()
+            awaitVisible("DSR-WAIT")
+            paste("typed")
+            awaitVisible("DSR-LAST")
+            paste("")
+            awaitVisible("DSR-DONE")
+            val lines = result.readLines()
+            val reply = Regex("\u001b\\[\\d+;\\d+R")
+            assertEquals(3, lines.size)
+            assertTrue("live cursor reply", reply.matches(lines[0]))
+            assertEquals("typed", lines[1])
+            assertTrue("new query after replay", reply.matches(lines[2]))
+            android.util.Log.i("CordiCheck", "Restored PTY without repeating terminal replies")
+        } finally {
+            result.delete()
+        }
     }
 
     private fun verifyNativeTabs(firstPty: String) {

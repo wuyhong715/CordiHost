@@ -14,6 +14,16 @@ class TerminalHistory(private val capacity: Int = 2 * 1024 * 1024) {
     private val changed = MutableStateFlow(0L)
     private var end = 0L
     private var first = 0L
+    // Observers and tests also read the ring. Only a completed xterm write
+    // counts as having handled a program's terminal queries.
+    @get:Synchronized
+    internal var parsedThrough = 0L
+        private set
+
+    @Synchronized
+    internal fun parsed(position: Long) {
+        parsedThrough = maxOf(parsedThrough, position)
+    }
 
     internal val allocatedBytes get() = synchronized(this) { pages.sumOf { it?.size ?: 0 } }
 
@@ -41,11 +51,16 @@ class TerminalHistory(private val capacity: Int = 2 * 1024 * 1024) {
         changed.value = end
     }
 
+    fun after(cursor: Long): Pair<Long, ByteArray>? = read(cursor, 0L)
+
     @Synchronized
-    fun after(cursor: Long): Pair<Long, ByteArray>? {
+    private fun read(cursor: Long, splitAt: Long): Pair<Long, ByteArray>? {
         val from = cursor.coerceIn(first, end)
         if (from == end) return null
-        val length = minOf(end - from, 32768).toInt()
+        // Do not mix already parsed bytes with fresh output, even if both
+        // fit in one block. A wrapped ring may have evicted all the replay.
+        val until = if (from < splitAt) minOf(end, splitAt) else end
+        val length = minOf(until - from, 32768).toInt()
         val bytes = ByteArray(length)
         var target = 0
         visit(from, length) { slot, offset, count ->
@@ -68,12 +83,12 @@ class TerminalHistory(private val capacity: Int = 2 * 1024 * 1024) {
         }
     }
 
-    internal suspend fun awaitAfter(cursor: Long): Pair<Long, ByteArray> {
+    internal suspend fun awaitAfter(cursor: Long, splitAt: Long): Pair<Long, ByteArray> {
         while (true) {
             // Observe first, so an append between the read and subscription
             // wakes us immediately. A clear can leave no bytes to deliver.
             val observed = changed.value
-            after(cursor)?.let { return it }
+            read(cursor, splitAt)?.let { return it }
             changed.first { it != observed }
         }
     }
@@ -84,18 +99,24 @@ class TerminalHistory(private val capacity: Int = 2 * 1024 * 1024) {
 /** One owner per WebView document, confined to the UI thread. A pause cancels
  * the reader, not the pending write. Only xterm's completion grants credit. */
 internal class TerminalOutput(private val history: TerminalHistory) {
+    private val replayEnd = history.parsedThrough
+    var replaying = false
+        private set
     private var cursor = 0L
     private var sent = 0L
     private val acknowledged = MutableStateFlow(0L)
 
     fun acknowledge(sequence: Long) {
-        if (sequence == sent) acknowledged.value = sequence
+        if (sequence != sent || sequence == acknowledged.value) return
+        history.parsed(cursor)
+        acknowledged.value = sequence
     }
 
     suspend fun next(): ByteArray {
         if (acknowledged.value != sent) acknowledged.first { it == sent }
-        val (next, bytes) = history.awaitAfter(cursor)
+        val (next, bytes) = history.awaitAfter(cursor, replayEnd)
         currentCoroutineContext().ensureActive()
+        replaying = next <= replayEnd
         cursor = next
         sent++
         return bytes
