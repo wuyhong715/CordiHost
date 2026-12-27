@@ -32,6 +32,23 @@ if command -v udevadm >/dev/null 2>&1; then
     udevadm trigger --subsystem-match=drm 2>/dev/null || true
     udevadm settle --timeout=2 2>/dev/null || true
 fi
+# A minimal init does not keep systemd-udevd alive after switch_root. Create
+# the DRM nodes from the kernel-provided major/minor values when udev did not
+# carry them over. This remains harmless on AVF guests without a DRM device.
+mkdir -p /dev/dri
+make_drm_node() {
+    name="$1" group="$2" source="/sys/class/drm/$1/dev" target="/dev/dri/$1"
+    if test -r "$source" && test ! -e "$target"; then
+        IFS=: read -r major minor < "$source"
+        case "$major:$minor" in
+            ''|*[!0-9:]*|*:*[!0-9]*) return 0 ;;
+        esac
+        mknod -m 0660 "$target" c "$major" "$minor" 2>/dev/null || true
+        chgrp "$group" "$target" 2>/dev/null || true
+    fi
+}
+make_drm_node card0 video
+make_drm_node renderD128 render
 : > /etc/resolv.conf
 IFS= read -r cmdline < /proc/cmdline
 case " $cmdline " in

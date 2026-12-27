@@ -291,6 +291,7 @@ def verify_workstation():
 
 try:
     caps = receive(b'CAPS', 240).split()
+    print('Guest capabilities', caps, flush=True)
     assert {b'share-v2', b'public-v1', b'preview-v1', b'agent-v1', b'grow-v1',
             b'tabs-v1', b'surface-v1', b'document-v1', b'pointer-v2', b'windows-v2',
             b'virtio-gpu-v1'}.issubset(caps)
