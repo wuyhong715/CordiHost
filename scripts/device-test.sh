@@ -22,16 +22,48 @@ capture() {
     if [[ -n "${guest_pid:-}" ]]; then kill "$guest_pid" 2>/dev/null || true; fi
 }
 trap capture EXIT
-# The API 35 runner can report boot complete while its launcher is still
-# processing first-boot and package broadcasts. Don't start a heavy install
-# and instrumentation on top of that backlog. Leave any ANR dialog visible
-# so a hung launcher (or app) cannot silently pass the screenshot checks.
+# On API 35, boot completion and empty PackageManager handlers can both
+# precede HOME finishing its broadcast backlog. Require four quiet samples
+# and the launcher's focused window. Never dismiss an ANR or retry a test.
+launcher=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN \
+    -c android.intent.category.HOME | tail -n 1 | cut -d/ -f1)
+test -n "$launcher"
+wait_for_launcher() {
+    local stage="$1" start=$SECONDS previous=0 idle_before=0 quiet=0
+    local cpu user nice kernel idle io irq softirq steal rest total delta focus
+    while (( SECONDS - start < 180 )); do
+        read -r cpu user nice kernel idle io irq softirq steal rest < <(adb shell head -n 1 /proc/stat)
+        [[ "$cpu" == cpu ]]
+        total=$(( user + nice + kernel + idle + io + irq + softirq + steal ))
+        delta=$(( total - previous ))
+        if (( previous > 0 && delta > 0 && (idle - idle_before) * 100 >= delta * 60 )); then
+            quiet=$(( quiet + 1 ))
+        else
+            quiet=0
+        fi
+        if (( quiet >= 4 )); then
+            focus=$(adb shell dumpsys window displays | grep 'mCurrentFocus=' || true)
+            if [[ "$focus" == *" $launcher/"* ]]; then
+                echo "$stage launcher ready after $((SECONDS - start)) s" | tee -a evidence/launcher.txt
+                return 0
+            fi
+        fi
+        previous=$total
+        idle_before=$idle
+        sleep 2
+    done
+    echo "$stage launcher did not settle" | tee -a evidence/launcher.txt
+    adb shell dumpsys window displays | grep 'mCurrentFocus=' >> evidence/launcher.txt || true
+    return 1
+}
 adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME > /dev/null
 adb shell cmd package wait-for-background-handler --timeout 45000
+wait_for_launcher before-install
 adb install -r dist/apks/CordiHost.apk
 adb install -r dist/apks/instrumentation.apk
 adb shell cmd package wait-for-handler --timeout 45000
 adb shell cmd package wait-for-background-handler --timeout 45000
+wait_for_launcher after-install
 test_class=io.github.cordihost.SoftwareSessionTest
 runner=io.github.cordihost.test/io.github.cordihost.HostTestRunner
 if [[ "${1:-console}" = software ]]; then
