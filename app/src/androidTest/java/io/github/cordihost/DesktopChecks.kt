@@ -204,13 +204,23 @@ internal class DesktopChecks(
         key(KeyEvent.KEYCODE_6)
         key(KeyEvent.KEYCODE_S, ctrl = true)
         val expected = text + "2026"
-        until("saved Chinese text and keyboard digits", 40000) {
-            runBlocking {
-                val result = ByteArrayOutputStream()
-                share.get(share.find(file), result) {}
-                result.toString("UTF-8").trim() == expected
+        // Ctrl+S queues a save. Listing the five-byte draft and then
+        // opening its replacement correctly trips the transfer length guard.
+        // Wait for the same edited document to lose its modified marker.
+        until("Mousepad completed save", 40000) {
+            compose.runOnUiThread { host.requestWindows() }
+            host.windows.value.any {
+                it.id == editor.id && it.title.contains(file) && !it.title.contains('*')
             }
         }
+        runBlocking {
+            val saved = share.find(file)
+            val result = ByteArrayOutputStream()
+            share.get(saved, result) {}
+            assertEquals(saved.bytes, result.size().toLong())
+            assertEquals(expected, result.toString("UTF-8").removeSuffix("\n").removeSuffix("\r"))
+        }
+        Log.i("CordiCheck", "Desktop confirmed saved Chinese text and keyboard digits")
         repaint()
         captureRenderedScreen("desktop-editor.png")
         key(KeyEvent.KEYCODE_A, ctrl = true)
