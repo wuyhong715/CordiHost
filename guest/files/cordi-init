@@ -36,8 +36,12 @@ fi
 # the DRM nodes from the kernel-provided major/minor values when udev did not
 # carry them over. This remains harmless on AVF guests without a DRM device.
 mkdir -p /dev/dri
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    test -r /sys/class/drm/card0/dev && break
+    sleep .2
+done
 make_drm_node() {
-    name="$1" group="$2" source="/sys/class/drm/$1/dev" target="/dev/dri/$1"
+    name="$1" group="$2" source="$3" target="/dev/dri/$1"
     if test -r "$source" && test ! -e "$target"; then
         IFS=: read -r major minor < "$source"
         case "$major:$minor" in
@@ -47,8 +51,16 @@ make_drm_node() {
         chgrp "$group" "$target" 2>/dev/null || true
     fi
 }
-make_drm_node card0 video
-make_drm_node renderD128 render
+for source in /sys/class/drm/card[0-9]/dev; do
+    test -r "$source" || continue
+    name=${source%/dev}; name=${name##*/}
+    make_drm_node "$name" video "$source"
+done
+for source in /sys/class/drm/renderD[0-9]*/dev; do
+    test -r "$source" || continue
+    name=${source%/dev}; name=${name##*/}
+    make_drm_node "$name" render "$source"
+done
 : > /etc/resolv.conf
 IFS= read -r cmdline < /proc/cmdline
 case " $cmdline " in
