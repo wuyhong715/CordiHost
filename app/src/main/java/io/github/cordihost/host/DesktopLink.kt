@@ -173,7 +173,7 @@ internal class DesktopLink(
             val remaining = deadline - SystemClock.elapsedRealtime()
             if (remaining <= 0 || withTimeoutOrNull(remaining) { completed.receive() } == null) break
         }
-        val minimum = if (software) 66L else 33L
+        val minimum = watchInterval(software, performance.graphics.value)
         delay((issued + minimum - SystemClock.elapsedRealtime()).coerceAtLeast(1))
     }
 
@@ -305,6 +305,9 @@ internal class DesktopLink(
         }
         val decoded = requireNotNull(BitmapFactory.decodeByteArray(data, offset, data.size - offset))
         if (bounds == null) return DesktopFrame.full(decoded, started)
+        if (performance.graphics.value.active) {
+            return requireNotNull(previous).append(bounds.left, bounds.top, decoded, started)
+        }
         return try {
             requireNotNull(previous).patch(bounds.left, bounds.top, decoded, started)
         } finally {

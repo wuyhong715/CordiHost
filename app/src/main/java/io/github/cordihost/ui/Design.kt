@@ -38,6 +38,7 @@ internal val Palette = darkColorScheme(
 )
 
 internal enum class Glyph(val paths: String) {
+    Power("M13.5 2L4 14H11L10.5 22L20 10H13Z"),
     Apps("M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z"),
     Windows("M3 7H17V20H3ZM7 7V3H21V16H17M3 11H17"),
     Minimize("M5 16H19"),

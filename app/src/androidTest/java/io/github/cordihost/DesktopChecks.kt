@@ -333,6 +333,8 @@ internal class DesktopChecks(
             host.desktop.value?.snapshot()?.let(::visibleFolders) == true
         }
         captureRenderedScreen("desktop-files.png", ::visibleFolders)
+        checkGraphicsSwitch()
+        checkPresentation(compose, host, shell)
         compose.onNodeWithText("图片").performClick()
         window("Ristretto")
         until("painted photo and thumbnail") {
@@ -384,6 +386,33 @@ internal class DesktopChecks(
             host.windows.value.any { it.active && it.program == "XTerm" && it.id !in previous }
         }
         button("返回终端")
+    }
+
+    private fun checkGraphicsSwitch() {
+        val run = host.state.value.runId
+        val meter = host.performance
+        until("OpenGL ES compositing") { meter.graphics.value.active }
+        val before = meter.snapshot().texture
+        assertFalse(before.graphics.fallback)
+        assertTrue(before.graphics.driver.isNotBlank())
+        button("桌面设置")
+        compose.onNodeWithText("GPU 优先").performScrollTo().assertIsSelected()
+        compose.onNodeWithText("上次绘制", substring = true).performScrollTo().assertIsDisplayed()
+        captureRenderedScreen("desktop-graphics.png")
+        compose.onNodeWithText("兼容模式").performScrollTo().performClick()
+        compose.onNodeWithText("兼容模式").assertIsSelected()
+        compose.onNodeWithText("完成").performClick()
+        until("manual Canvas switch") { !host.state.value.preferGles && !meter.graphics.value.active }
+        captureRenderedScreen("desktop-compatibility.png", ::visibleFolders)
+        button("桌面设置")
+        compose.onNodeWithText("GPU 优先").performScrollTo().performClick()
+        compose.onNodeWithText("完成").performClick()
+        until("GLES restored on the same desktop") {
+            val stats = meter.snapshot().texture
+            stats.graphics.active && stats.rebuilds > before.rebuilds && stats.swaps > before.swaps
+        }
+        captureRenderedScreen("desktop-restored.png", ::visibleFolders)
+        assertEquals(run, host.state.value.runId)
     }
 
     private inline fun colors(frame: Bitmap, selected: (Int, Int, Int) -> Boolean): Int {

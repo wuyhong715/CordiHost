@@ -156,6 +156,7 @@ private fun Home(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Brand()
                 Spacer(Modifier.weight(1f))
+                PowerAction(host, compact = this@BoxWithConstraints.maxWidth < 370.dp)
                 IconAction(Glyph.Gear, "环境设置", settings)
             }
             val workspace = @Composable {
@@ -467,10 +468,17 @@ private fun Details(
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             VmResources(state, host::memory, host::diskSize, host::cpu, host::networkMode, wipe, host::networkUsage)
-            if (state.activeGuest) PerformancePanel(host)
+            Section("桌面图形") {
+                GraphicsControls(host, state)
+                if (state.activeGuest) PerformancePanel(host)
+            }
             PreviewSection(state, host::addPreview, host::removePreview)
             Prerequisites(state, host, allowRoot)
-            NotificationPreferences()
+            Section("锁屏运行") {
+                PowerControls(host, state)
+                HorizontalDivider(color = Line)
+                NotificationPreferences()
+            }
             Section("兼容终端") {
                 Text("提供 BusyBox、Git、curl 和 ripgrep（rg）。主目录保存在应用私有空间，与 Debian 磁盘分开。命令使用应用权限，可通过手机网络联网。",
                     color = Muted, fontSize = 14.sp, lineHeight = 22.sp)
@@ -496,14 +504,14 @@ private fun Details(
                     }, fontFamily = FontFamily.Monospace, color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
                 }
             }
-            Text("CordiHost  0.4.0", fontSize = 13.sp, color = Muted, modifier = Modifier.padding(bottom = 24.dp))
+            Text("CordiHost  0.5.0", fontSize = 13.sp, color = Muted, modifier = Modifier.padding(bottom = 24.dp))
         }
     }
 }
 
 /** Optional. Never compete with the initial Shizuku consent dialog. */
 @Composable
-private fun NotificationPreferences() {
+internal fun NotificationPreferences() {
     val context = LocalContext.current
     val manager = remember(context) { context.getSystemService(NotificationManager::class.java) }
     fun enabled() = manager.areNotificationsEnabled() &&
@@ -517,9 +525,9 @@ private fun NotificationPreferences() {
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { allowed = enabled() }
     val canRequest = Build.VERSION.SDK_INT >= 33 && !allowed && !asked &&
         context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-    Section("会话通知") {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Indicator(if (allowed) "已开启" else "未开启", if (allowed) Mint else Muted, Modifier.weight(1f))
+            Indicator(if (allowed) "会话通知已开启" else "会话通知未开启", if (allowed) Mint else Muted, Modifier.weight(1f))
             TextButton({
                 if (canRequest) {
                     request.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -532,7 +540,7 @@ private fun NotificationPreferences() {
                 }
             }) { Text(if (canRequest) "允许通知" else "通知设置") }
         }
-        Text("开启后，下次启动会话时可从通知栏返回终端或停止会话。关闭通知仍可使用终端。",
+        Text("允许通知后，可从通知栏返回会话、恢复省电或停止会话。关闭通知仍可使用工作区。",
             color = Muted, fontSize = 14.sp, lineHeight = 22.sp)
     }
 }

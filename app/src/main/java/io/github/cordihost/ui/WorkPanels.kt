@@ -122,6 +122,7 @@ internal fun TerminalPanel(
                         IconAction(Glyph.Link, "Agent 与目录", { keyboard?.hide(); showAgent() },
                             tint = if (state.bridgeEnabled) Mint else Muted)
                     }
+                    PowerAction(host, compact = true)
                     if (hasTerminal) {
                         IconAction(Glyph.Paste, "粘贴", {
                             val clipboard = context.getSystemService(ClipboardManager::class.java)

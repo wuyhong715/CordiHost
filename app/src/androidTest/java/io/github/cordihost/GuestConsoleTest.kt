@@ -56,20 +56,27 @@ class GuestConsoleTest {
             repeat(2) {
                 compose.waitUntil(15000) { host.state.value.selection == Backend.AVF && !machine.bound }
                 compose.runOnUiThread {
+                    host.awakeFor(AwakeTime.HALF_HOUR)
                     host.start()
                     host.stop()
                 }
                 compose.waitUntil(15000) { host.state.value.phase == Phase.IDLE }
+                assertEquals(PowerState(), host.power.state.value)
             }
             compose.waitUntil(15000) { host.state.value.selection == Backend.AVF && !machine.bound }
+            compose.runOnUiThread { host.awakeFor(AwakeTime.TWO_HOURS) }
             compose.onNodeWithText("启动到终端").performClick()
             compose.waitUntil(15000) { host.state.value.phase == Phase.FAILED }
+            assertEquals(PowerState(), host.power.state.value)
             assertEquals("模拟设备拒绝创建虚拟机", host.state.value.error)
             assertEquals(Backend.AVF, host.state.value.backend)
             compose.onNodeWithText("自动").performClick()
             compose.waitUntil(15000) { host.state.value.selection == Backend.AVF }
+            compose.runOnUiThread { host.awakeFor(AwakeTime.HALF_HOUR) }
             compose.onNodeWithText("启动到终端").performClick()
             compose.waitUntil(20000) { host.state.value.phase == Phase.ACTIVE }
+            assertTrue(host.power.state.value.awake)
+            assertEquals(AwakeTime.HALF_HOUR, host.power.state.value.duration)
             assertEquals(Backend.NATIVE, host.state.value.backend)
             assertEquals("模拟设备拒绝创建虚拟机", host.state.value.fallback)
             assertFalse(machine.bound)
@@ -189,6 +196,8 @@ class GuestConsoleTest {
             android.util.Log.i("CordiCheck", "Shared console $performance")
             assertTrue(performance.binary && !performance.separateDisplay)
             assertTrue(performance.patches > 0)
+            assertTrue(performance.texture.swaps > 0 && performance.texture.rebuilds >= 3)
+            assertTrue(performance.texture.uploads > performance.texture.rebuilds)
             assertTrue("watch-v1" in host.state.value.guestCapabilities)
             compose.onNodeWithContentDescription("停止会话").performClick()
             compose.onNodeWithText("停止").performClick()

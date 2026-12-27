@@ -29,6 +29,7 @@ data class HostState(
     val error: String? = null,
     val diagnostic: String = "",
     val fallback: String? = null,
+    val preferGles: Boolean = true,
     val desktopError: String? = null,
     val hasTermux: Boolean = false,
     val hasX11: Boolean = false,

@@ -203,6 +203,7 @@ internal fun DesktopPanel(
                     AndroidView(
                         factory = { DesktopSurface(it, host).also { created -> surface = created } },
                         modifier = Modifier.fillMaxSize().semantics { contentDescription = "Linux 桌面" },
+                        update = { it.accelerate(state.preferGles) },
                         onRelease = { if (surface === it) surface = null }
                     )
                 } else {
@@ -361,7 +362,9 @@ private fun DesktopSettings(
                         Hint("按住 Ctrl 点选多个文件，按住 Shift 选择连续文件。部分系统快捷键由 Android 处理。")
                     }
                 }
+                GraphicsControls(host, state)
                 PerformancePanel(host)
+                PowerAction(host)
                 if (state.bridgeAvailable) {
                     OutlinedButton(agent, Modifier.fillMaxWidth()) {
                         Mark(Glyph.Link)

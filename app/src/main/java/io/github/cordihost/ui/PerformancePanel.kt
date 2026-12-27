@@ -20,8 +20,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.cordihost.host.HostController
+import io.github.cordihost.host.HostState
 import io.github.cordihost.host.SessionStats
 import java.io.File
 import java.util.Locale
@@ -37,6 +39,30 @@ private data class Readout(
     val download: Long? = null,
     val upload: Long? = null
 )
+
+@Composable
+internal fun GraphicsControls(host: HostController, state: HostState) {
+    val graphics by host.performance.graphics.collectAsStateWithLifecycle()
+    val label = when {
+        !state.preferGles -> "兼容绘制 · Android Canvas"
+        graphics.fallback && state.activeGuest -> "OpenGL ES 不可用，已切换至 Canvas"
+        graphics.active && graphics.software -> "OpenGL ES · 软件渲染"
+        graphics.active -> "OpenGL ES · 已启用"
+        else -> "打开桌面时检测 OpenGL ES"
+    }
+    Indicator(label, when {
+        !state.preferGles || !state.activeGuest -> Muted
+        graphics.fallback || graphics.software -> Warm
+        graphics.active -> Mint
+        else -> Muted
+    })
+    Choice(listOf(true, false), state.preferGles, { if (it) "GPU 优先" else "兼容模式" },
+        host::preferGles, Modifier.background(Ink, RoundedCornerShape(16.dp)))
+    if (state.activeGuest && state.preferGles && graphics.driver.isNotEmpty()) {
+        Hint("上次绘制 · ${graphics.driver}")
+    }
+    Hint("加速手机端的桌面合成和缩放。Linux 应用内的 3D 渲染仍由来宾处理。画面异常时可随时切换到兼容模式。")
+}
 
 @Composable
 internal fun PerformancePanel(host: HostController) {
@@ -104,6 +130,11 @@ private fun Readings(data: Readout) {
         if (s.frames > 0) {
             Hint("近一秒绘制 ${s.recentDraws} 帧  ·  累计接收 ${s.frames} 帧\n局部更新 ${s.patches} 次  ·  图像数据 ${size(s.imageBytes)}")
             Hint("解码与合成  P50 / P95\n${decode(s.decodeP50Us)} / ${decode(s.decodeP95Us)} ms")
+            val gl = s.texture
+            if (gl.swaps > 0) {
+                Hint("GL 提交 ${gl.swaps} 次  ·  重建 ${gl.rebuilds} 次\n纹理上传 ${size(gl.bytes)}  ·  整帧等量 ${size(gl.fullBytes)}")
+                Hint("纹理更新到提交  P50 / P95\n${decode(gl.submitP50Us)} / ${decode(gl.submitP95Us)} ms")
+            }
             if (s.inputSamples > 0) {
                 Hint("输入到后续绘制  P50 / P95\n${duration(s.nextDrawP50Ms)} / ${duration(s.nextDrawP95Ms)}")
             }

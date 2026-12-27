@@ -6,7 +6,7 @@ capture() {
     adb shell dumpsys activity exit-info io.github.cordihost > evidence/exits.txt || true
     if [[ -n "${log_pid:-}" ]]; then kill "$log_pid" 2>/dev/null || true; fi
     adb exec-out screencap -p > evidence/last-screen.png || true
-    for file in home terminal linux linux-decoded android-desktop exchange agent consent preview folder browser resources traffic incoming \
+    for file in home terminal power desktop-graphics desktop-compatibility desktop-restored linux linux-decoded android-desktop exchange agent consent preview folder browser resources traffic incoming \
         browser-debug picker-debug incoming-debug software-terminal software-desktop software-debug software-home software-device \
         software-tabs software-progress \
         desktop-picker desktop-settings desktop-performance desktop-portrait desktop-fullscreen desktop-keyboard desktop-windows desktop-files \
@@ -16,9 +16,11 @@ capture() {
             adb exec-out run-as io.github.cordihost cat "files/$file.png" > "evidence/$file.png"
         fi
     done
-    if adb shell run-as io.github.cordihost test -s files/tiles.json; then
-        adb exec-out run-as io.github.cordihost cat files/tiles.json > evidence/tiles.json
-    fi
+    for file in tiles gles power presentation; do
+        if adb shell run-as io.github.cordihost test -s "files/$file.json"; then
+            adb exec-out run-as io.github.cordihost cat "files/$file.json" > "evidence/$file.json"
+        fi
+    done
     if [[ -n "${guest_pid:-}" ]]; then kill "$guest_pid" 2>/dev/null || true; fi
 }
 trap capture EXIT
@@ -75,12 +77,15 @@ wait_for_launcher after-install
 test_class=io.github.cordihost.SoftwareSessionTest
 runner=io.github.cordihost.test/io.github.cordihost.HostTestRunner
 if [[ "${1:-console}" = software ]]; then
-    adb logcat -T 1 -s CordiCheck:I AndroidRuntime:E lmkd:I libc:E > evidence/progress.txt &
+    adb logcat -T 1 -s CordiCheck:I CordiDisplay:W AndroidRuntime:E lmkd:I libc:E > evidence/progress.txt &
     log_pid=$!
     adb shell am instrument -w -r -e class "$test_class" "$runner" | tee evidence/device.txt
     grep -Eq 'OK \(1 test\)' evidence/device.txt
     exit
 fi
+# Exercise actual notification actions in the console suite. The software
+# suite runs with Android 13+ notification permission left ungranted.
+adb shell pm grant io.github.cordihost android.permission.POST_NOTIFICATIONS
 # Give the system picker a fresh fixture in this temporary emulator. Only
 # the system confirmation dialog can grant CordiHost access to this tree.
 fixture="Cordi-$(cut -c1-8 /proc/sys/kernel/random/uuid)"
@@ -102,10 +107,13 @@ for _ in $(seq 1 180); do
     sleep 1
 done
 listening
-adb logcat -T 1 -s CordiCheck:I ActivityTaskManager:I AndroidRuntime:E chromium:W lmkd:I > evidence/progress.txt &
+adb logcat -T 1 -s CordiCheck:I CordiDisplay:W ActivityTaskManager:I AndroidRuntime:E chromium:W lmkd:I > evidence/progress.txt &
 log_pid=$!
-adb shell am instrument -w -r -e notClass "$test_class" -e projectFixture "$fixture" "$runner" | tee evidence/device.txt
+adb shell am instrument -w -r -e notClass "$test_class" -e projectFixture "$fixture" -e cordiScreenTest true "$runner" | tee evidence/device.txt
 grep -Eq 'OK \([1-9][0-9]* tests?\)' evidence/device.txt
+for file in power gles presentation; do
+    adb shell run-as io.github.cordihost test -s "files/$file.json"
+done
 adb exec-out cat "/sdcard/$fixture/result/说明.txt" | cmp - "$RUNNER_TEMP/readme.txt"
 adb exec-out cat "/sdcard/$fixture/result/src/cordi.c" | cmp - guest/cli/cordi.c
 adb exec-out cat "/sdcard/$fixture/result/new.txt" | grep -qx 'from-debian'

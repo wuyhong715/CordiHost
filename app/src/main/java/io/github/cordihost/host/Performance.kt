@@ -1,6 +1,8 @@
 package io.github.cordihost.host
 
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 internal data class SessionStats(
     val preparingMs: Long?,
@@ -21,7 +23,8 @@ internal data class SessionStats(
     val decodeP95Us: Long?,
     val inputSamples: Int,
     val nextDrawP50Ms: Long?,
-    val nextDrawP95Ms: Long?
+    val nextDrawP95Ms: Long?,
+    val texture: TextureStats
 )
 
 private class Samples(private val capacity: Int = 120) {
@@ -68,6 +71,14 @@ internal class Performance(private val now: () -> Long = { System.nanoTime() }) 
     private val decodeUs = Samples()
     private val inputs = Samples()
     private val draws = Samples()
+    private val path = MutableStateFlow(Graphics())
+    val graphics = path.asStateFlow()
+    private val submitUs = Samples()
+    private var swaps = 0L
+    private var rebuilds = 0L
+    private var uploads = 0L
+    private var textureBytes = 0L
+    private var fullBytes = 0L
     private fun ms(ns: Long) = TimeUnit.NANOSECONDS.toMillis(ns)
 
     @Synchronized fun booting() { if (boot == null) boot = now() }
@@ -113,6 +124,25 @@ internal class Performance(private val now: () -> Long = { System.nanoTime() }) 
         }
     }
 
+    fun renderer(graphics: Graphics) {
+        path.value = graphics
+    }
+
+    // Count actual swaps, including zoom without a new image. Only
+    // successful swaps contribute to both texture and draw timing.
+    @Synchronized fun swapped(
+        revision: Long, decodeStarted: Long, rebuilt: Boolean, calls: Int,
+        pixels: Int, area: Int, durationNs: Long
+    ) {
+        swaps++
+        if (rebuilt) rebuilds++
+        uploads += calls
+        textureBytes += pixels * 4L
+        if (calls > 0) fullBytes += area * 4L
+        submitUs.add(TimeUnit.NANOSECONDS.toMicros(durationNs))
+        drawn(revision, decodeStarted)
+    }
+
     @Synchronized fun snapshot(): SessionStats {
         val requested = firstRequest
         return SessionStats(
@@ -120,7 +150,9 @@ internal class Performance(private val now: () -> Long = { System.nanoTime() }) 
             if (requested != null) firstDraw?.let { ms(it - requested) } else null,
             binary, separate, requests, unchanged, frames, displayed, draws.countAfter(now() - 1_000_000_000L),
             patches, imageBytes, copied, equivalent, decodeUs.percentile(50), decodeUs.percentile(95),
-            inputs.size, inputs.percentile(50), inputs.percentile(95)
+            inputs.size, inputs.percentile(50), inputs.percentile(95),
+            TextureStats(path.value, swaps, rebuilds, uploads, textureBytes, fullBytes,
+                submitUs.percentile(50), submitUs.percentile(95))
         )
     }
 }

@@ -1,5 +1,6 @@
 package io.github.cordihost
 
+import android.app.NotificationManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.cordihost.avf.GuestStore
 import io.github.cordihost.host.*
@@ -94,7 +96,10 @@ class SoftwareSessionTest {
             }
             compose.waitForIdle()
             captureRenderedScreen("software-home.png")
+            assertFalse(context.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
+            compose.runOnUiThread { host.awakeFor(AwakeTime.HALF_HOUR) }
             boot()
+            assertTrue(host.power.state.value.awake)
             shell(". /etc/os-release && test -t 0 && printf '%s/%s %s %s:%s CPUs=%s %s %s\\n' " +
                 "\"\$ID\" \"\$VERSION_ID\" \"$(uname -m)\" \"$(id -un)\" \"$(id -u)\" " +
                 "\"$(nproc)\" \"$(tty)\" \"$(stty size)\"",
@@ -104,6 +109,21 @@ class SoftwareSessionTest {
                 Regex("DISK-OK"))
             terminalEvidence()
             desktopEvidence()
+            val before = host.performance.snapshot().texture
+            assertTrue(before.graphics.active)
+            val awake = host.power.state.value
+            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            val requests = host.performance.snapshot().requests
+            SystemClock.sleep(1500)
+            assertEquals(requests, host.performance.snapshot().requests)
+            assertEquals(awake, host.power.state.value)
+            assertTrue(awake.awake)
+            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            await("foreground GLES resume", 60_000) {
+                val resumed = host.performance.snapshot().texture
+                resumed.graphics.active && resumed.swaps > before.swaps
+            }
+            Log.i("CordiCheck", "QEMU kept running with notifications denied and desktop requests suspended")
             val stats = host.performance.snapshot()
             Log.i("CordiCheck", "QEMU display $stats")
             assertTrue("Guest missed the binary negotiation", stats.binary)
@@ -119,6 +139,7 @@ class SoftwareSessionTest {
                 compose.onNodeWithContentDescription("返回工作区").performClick()
             }
             boot(shortcut = "文本编辑")
+            assertEquals(PowerState(attached = true), host.power.state.value)
             compose.waitUntil(20000) {
                 compose.onAllNodesWithContentDescription("桌面输入").fetchSemanticsNodes().isNotEmpty()
             }
@@ -170,6 +191,7 @@ class SoftwareSessionTest {
     private fun shutdown() {
         compose.runOnUiThread { host.stop() }
         await("normal guest shutdown", 90000) { host.state.value.phase == Phase.IDLE }
+        assertEquals(PowerState(), host.power.state.value)
         assertEquals(4, store.diskCapacity())
         assertEquals(4, host.state.value.softwareCapacity)
     }

@@ -8,11 +8,12 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PointerIcon
-import android.view.View
+import android.widget.FrameLayout
 import android.view.ViewConfiguration
 import androidx.core.graphics.withTranslation
 import io.github.cordihost.host.DesktopFrame
 import io.github.cordihost.host.HostController
+import io.github.cordihost.host.Graphics
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -21,7 +22,10 @@ import kotlin.math.truncate
 /** The display remains an ordinary, focusable Android view. No pointer capture,
  * accessibility service or global keyboard listener is needed for hot-plug. */
 @SuppressLint("ViewConstructor")
-internal class DesktopSurface(context: Context, private val host: HostController) : View(context) {
+internal class DesktopSurface(context: Context, private val host: HostController) : FrameLayout(context) {
+    private val meter = host.performance
+    private var requested: Boolean? = null
+    private var layer: DesktopGlView? = null
     private val viewport = DesktopViewport()
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val cursor = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -55,15 +59,42 @@ internal class DesktopSurface(context: Context, private val host: HostController
     private var padDrag = false
 
     init {
+        descendantFocusability = FOCUS_BLOCK_DESCENDANTS
         isFocusable = true
         isFocusableInTouchMode = true
         isClickable = true
         setDefaultFocusHighlightEnabled(false)
     }
 
+    fun accelerate(enabled: Boolean) {
+        if (enabled == requested) return
+        requested = enabled
+        layer?.let { removeView(it) }
+        meter.renderer(Graphics())
+        layer = if (!enabled) null else DesktopGlView(context, meter) { failed ->
+            if (failed === layer) {
+                layer = null
+                removeView(failed)
+                meter.renderer(Graphics(fallback = true))
+                invalidate()
+            }
+        }.also { addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)) }
+        redraw()
+    }
+
+    private fun redraw(overlay: Boolean = true) {
+        val image = frame ?: return
+        val gl = layer
+        if (gl != null && width > 0 && height > 0) {
+            gl.show(DesktopScene(image, viewport.left, viewport.top, viewport.scale, width, height))
+        }
+        if (gl == null || overlay) invalidate()
+    }
+
     fun show(bitmap: DesktopFrame, workstation: Boolean, trackpad: Boolean) {
         val resized = viewport.width != bitmap.width || viewport.height != bitmap.height
-        if (pad != trackpad || resized) {
+        val overlay = pad != trackpad || resized
+        if (overlay) {
             cancelInput()
             showCursor = trackpad
         }
@@ -76,35 +107,39 @@ internal class DesktopSurface(context: Context, private val host: HostController
             cy = bitmap.height / 2f
             last = padPixel()
         }
-        invalidate()
+        redraw(overlay)
     }
 
     fun fit() {
         viewport.fit()
-        invalidate()
+        redraw()
     }
 
     fun zoomIn() {
         viewport.transform(width / 2f, height / 2f, 0f, 0f, 1.5f)
-        invalidate()
+        redraw()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (oldw != w || oldh != h) cancelInput()
         viewport.layout(w, h, viewport.width, viewport.height)
+        redraw()
     }
 
-    override fun onDraw(canvas: Canvas) {
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
         val image = frame ?: return
         val scale = viewport.scale
         val left = viewport.left
         val top = viewport.top
-        canvas.withTranslation(left, top) {
-            scale(scale, scale)
-            image.draw(this, paint)
+        if (layer == null) {
+            canvas.withTranslation(left, top) {
+                scale(scale, scale)
+                image.draw(this, paint)
+            }
+            meter.drawn(image.revision, image.decodeStarted)
         }
-        host.performance.drawn(image.revision, image.decodeStarted)
         if (showCursor) {
             val x = left + cx * scale
             val y = top + cy * scale
@@ -271,7 +306,7 @@ internal class DesktopSurface(context: Context, private val host: HostController
             if (abs(distance - firstSpan) > slop) pinch = true
             if (pinch) {
                 viewport.transform(touchX, touchY, dx, dy, distance / span.coerceAtLeast(1f))
-                invalidate()
+                redraw()
             } else {
                 val p = if (pad) padPixel() else viewport.point(x, y)
                 if (p != null) scroll(p, dy / (27 * density), -dx / (27 * density))
@@ -297,7 +332,7 @@ internal class DesktopSurface(context: Context, private val host: HostController
                 cx = (cx + (event.x - touchX) * speed).coerceIn(0f, viewport.width - 1f)
                 cy = (cy + (event.y - touchY) * speed).coerceIn(0f, viewport.height - 1f)
                 viewport.reveal(cx, cy)
-                invalidate()
+                redraw()
                 padPixel()
             } else viewport.point(event.x, event.y, true) ?: return
             if (p != last) dispatch("move", p)

@@ -51,6 +51,7 @@ class HostController(
     accessFactory: (Context, (Access) -> Unit, () -> Unit) -> VmAccess = ::ShizukuAccess
 ) {
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+    internal val power = SessionPower(scope, SystemClock::elapsedRealtime)
     private val prefs = context.getSharedPreferences("host", Context.MODE_PRIVATE)
     private val initialNetwork = RuntimePolicy.networkMode(prefs.getString("network", null),
         prefs.contains("diskId"), prefs.getBoolean("https", false))
@@ -59,6 +60,7 @@ class HostController(
     private val current = MutableStateFlow(
         HostState(
             networkMode = initialNetwork,
+            preferGles = prefs.getBoolean("preferGles", true),
             deviceMemoryMiB = ActivityManager.MemoryInfo().also {
                 context.getSystemService(ActivityManager::class.java).getMemoryInfo(it)
             }.totalMem.div(1024 * 1024).toInt(),
@@ -132,6 +134,7 @@ class HostController(
         foreground = visible
         access.foreground(visible)
         if (visible) {
+            power.refresh()
             current.update {
                 it.copy(
                     hasTermux = launchedByPackage("com.termux"),
@@ -367,9 +370,21 @@ class HostController(
 
     /** A quick VM rejection or an immediate stop must not tear down a service
      * before Android has observed its startForeground call. */
-    internal fun serviceReady(run: Long): Boolean {
-        if (run != current.value.runId) return false
-        return serviceStarting?.complete(Unit) == true
+    internal fun serviceReady(id: String, cpu: CpuLock): Boolean {
+        val ready = serviceStarting ?: return false
+        if (!power.attach(id, cpu)) return false
+        return ready.complete(Unit)
+    }
+
+    internal fun serviceLost(id: String) {
+        if (!power.owns(id)) return
+        power.finish(id)
+        stop()
+    }
+
+    internal fun awakeFor(duration: AwakeTime) {
+        if (current.value.phase == Phase.STOPPING) return
+        if (foreground || duration == AwakeTime.NORMAL) power.choose(duration)
     }
 
     fun start() {
@@ -388,8 +403,9 @@ class HostController(
             var problem: String? = null
             val ready = CompletableDeferred<Unit>()
             serviceStarting = ready
+            val id = power.begin()
             val intent = Intent(context, SessionService::class.java)
-                .putExtra(SessionService.RUN_ID, current.value.runId)
+                .putExtra(SessionService.SESSION_ID, id)
             try {
                 checkNotNull(context.startForegroundService(intent)) { "无法启动前台服务" }
                 checkNotNull(withTimeoutOrNull(15000) { ready.await() }) { "前台服务未就绪" }
@@ -412,6 +428,7 @@ class HostController(
             } finally {
                 serviceStarting = null
                 timeout?.cancel()
+                power.finish(id)
                 if (ready.isCompleted) context.stopService(intent)
                 val message = if (userStopped) null else reason ?: problem
                 current.update {
@@ -586,6 +603,11 @@ class HostController(
 
     fun resize(columns: Int, rows: Int, target: TerminalHistory = terminal) {
         if (current.value.phase == Phase.ACTIVE) terminals.resize(target, columns, rows)
+    }
+
+    internal fun preferGles(enabled: Boolean) {
+        prefs.edit { putBoolean("preferGles", enabled) }
+        current.update { it.copy(preferGles = enabled) }
     }
 
     fun requestFrame(force: Boolean) {

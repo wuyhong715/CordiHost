@@ -18,7 +18,9 @@ internal class DesktopFrame private constructor(
     private val base: Bitmap,
     private val tiles: Array<Tile?>,
     val copiedPixels: Int,
-    val decodeStarted: Long
+    val decodeStarted: Long,
+    private val updates: List<Update> = emptyList(),
+    private val pendingPixels: Int = 0
 ) {
     val revision = revisions.incrementAndGet()
     val width = base.width
@@ -26,6 +28,7 @@ internal class DesktopFrame private constructor(
     private val columns = TileGrid.count(width)
     internal val tileCount get() = tiles.count { it != null }
 
+    private class Update(val parent: Long, val x: Int, val y: Int, val pixels: Bitmap)
     private class Tile(val clip: Rect, val x: Int, val y: Int, val pixels: Bitmap)
 
     /** The caller supplies the viewport transform. The 1 px apron lets the GPU
@@ -38,6 +41,52 @@ internal class DesktopFrame private constructor(
                 drawBitmap(tile.pixels, tile.x.toFloat(), tile.y.toFloat(), paint)
             }
         }
+        for (part in updates) {
+            canvas.drawBitmap(part.pixels, part.x.toFloat(), part.y.toFloat(), paint)
+        }
+    }
+
+    /** Transfer ownership of one opaque, decoded patch to a persistent
+     * texture. Keep a bounded replay list for skipped presentations, surface
+     * loss and an immediate switch to Canvas. Never link to a parent frame. */
+    fun append(left: Int, top: Int, image: Bitmap, started: Long = System.nanoTime()): DesktopFrame {
+        require(left in 0 until width && top in 0 until height &&
+            image.width <= width - left && image.height <= height - top)
+        if (image.hasAlpha() || image.config != Bitmap.Config.ARGB_8888) {
+            return patch(left, top, image, started)
+        }
+        val area = image.width * image.height
+        if (updates.size >= MAX_UPDATES || (pendingPixels + area) * 2 >= width * height) {
+            return merge(left, top, image, started)
+        }
+        image.density = Bitmap.DENSITY_NONE
+        return DesktopFrame(base, tiles, 0, started, updates + Update(revision, left, top, image),
+            pendingPixels + area)
+    }
+
+    /** Return true for a texture rebuild. A GL context only retains a
+     * revision number. A missing ancestor requires the whole current image. */
+    fun uploadSince(previous: Long?, upload: (Int, Int, Bitmap) -> Unit): Boolean {
+        if (previous == revision) return false
+        val first = if (previous == null) -1 else updates.indexOfLast { it.parent == previous }
+        if (first == -1) {
+            upload(0, 0, base)
+            for (tile in tiles) if (tile != null) upload(tile.x, tile.y, tile.pixels)
+        }
+        for (index in first.coerceAtLeast(0) until updates.size) {
+            val part = updates[index]
+            upload(part.x, part.y, part.pixels)
+        }
+        return first == -1
+    }
+
+    private fun merge(left: Int, top: Int, image: Bitmap, started: Long): DesktopFrame {
+        image.density = Bitmap.DENSITY_NONE
+        val merged = bitmap(width, height)
+        val canvas = Canvas(merged)
+        draw(canvas, null)
+        canvas.drawBitmap(image, left.toFloat(), top.toFloat(), null)
+        return DesktopFrame(merged, arrayOfNulls(tiles.size), width * height, started)
     }
 
     fun patch(left: Int, top: Int, image: Bitmap, started: Long = System.nanoTime()): DesktopFrame {
@@ -47,13 +96,7 @@ internal class DesktopFrame private constructor(
         val area = image.width * image.height
         // For a large repaint a single blit is cheaper than creating dozens
         // of new textures. Never keep a chain of old frames or patch images.
-        if (area * 2 >= width * height) {
-            val merged = bitmap(width, height)
-            val canvas = Canvas(merged)
-            draw(canvas, null)
-            canvas.drawBitmap(image, left.toFloat(), top.toFloat(), null)
-            return DesktopFrame(merged, arrayOfNulls(tiles.size), width * height, started)
-        }
+        if (updates.isNotEmpty() || area * 2 >= width * height) return merge(left, top, image, started)
         val next = tiles.copyOf()
         var copied = 0
         TileGrid.forPatch(width, height, left, top, image.width, image.height) { col, row ->
@@ -78,6 +121,7 @@ internal class DesktopFrame private constructor(
     }
 
     companion object {
+        private const val MAX_UPDATES = 64
         private val revisions = AtomicLong()
         private fun bitmap(w: Int, h: Int) = createBitmap(w, h)
             .apply { density = Bitmap.DENSITY_NONE }
