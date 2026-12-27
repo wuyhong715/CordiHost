@@ -34,7 +34,8 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun VmResources(
     state: HostState, memory: (Int) -> Unit, disk: (Int) -> Unit, cpu: (Int) -> Unit,
-    mode: (NetworkMode) -> Unit, wipe: () -> Unit, usage: () -> NetworkUsage?
+    mode: (NetworkMode) -> Unit, wipe: () -> Unit, usage: () -> NetworkUsage?,
+    softwareVirtioGpu: (Boolean) -> Unit = {}
 ) {
     val editable = !state.busy && !state.deleting
     val context = LocalContext.current
@@ -62,6 +63,12 @@ internal fun VmResources(
             ResourceMenu("模拟 CPU", state.processorCount, (1..state.softwareCpuLimit).toList(),
                 editable, cpuName, cpu)
             Hint("增加模拟核心会消耗更多电量。软件模式和 AVF 各自保留独立的系统盘。")
+            Choice(listOf(false, true), state.softwareVirtioGpu,
+                { if (it) "virtio-gpu（实验）" else "兼容显示" }, softwareVirtioGpu,
+                enabled = editable, modifier = Modifier.background(Ink, RoundedCornerShape(16.dp)))
+            Hint(if (state.softwareVirtioGpu)
+                "下次启动会向 QEMU 添加 virtio-gpu-pci，并在 Debian 中暴露 DRM card/render 节点。部分 Termux QEMU 版本会与专用显示通道冲突，启动失败时请切回兼容显示。"
+                else "兼容显示使用独立 virtio-serial 通道。启用 virtio-gpu 后需要重新启动来宾才会生效。")
         } else if (state.fixedCpuLimit > 1) {
             ResourceMenu("CPU 拓扑", state.processorCount, (RuntimePolicy.MATCH_HOST..state.fixedCpuLimit).toList(),
                 editable, cpuName, cpu)

@@ -26,7 +26,7 @@ private fun validSocket(file: File) =
  * The VM has no host filesystem share, network listener, monitor or KVM access. */
 internal fun softwareCommand(
     native: File, root: File, firmware: File, params: String, state: HostState,
-    frames: File? = null, replies: File? = null
+    frames: File? = null, replies: File? = null, enableVirtioGpu: Boolean = false
 ): List<String> {
     require(state.software && state.memory in RuntimePolicy.memoryChoices)
     require(state.processorCount in 1..4 && ',' !in root.path && "console=hvc0" in params)
@@ -38,6 +38,14 @@ internal fun softwareCommand(
         return listOf("-chardev", "socket,id=$id,path=${path.path},server=on,wait=off",
             "-device", "virtserialport,chardev=$id,name=io.github.cordihost.$id")
     }
+    val devices = mutableListOf("virtio-blk-pci,drive=root")
+    // Keep the stable software desktop as the default.  The virtio-gpu device
+    // is an explicit experiment because some Termux headless QEMU builds do
+    // not enumerate the dedicated frames virtserialport when both devices are
+    // present.  Callers that can tolerate that compatibility boundary can opt
+    // in and still get the same DRM capability probe from the guest.
+    if (enableVirtioGpu) devices += "virtio-gpu-pci"
+    devices += "virtio-serial-pci"
     return listOf(
         File(native, "libcordiqemu.so").path, "-no-user-config", "-L", firmware.path,
         "-machine", "virt", "-cpu", "max", "-accel", "tcg,thread=multi,tb-size=64",
@@ -46,8 +54,8 @@ internal fun softwareCommand(
         "-serial", "none", "-no-reboot",
         "-kernel", File(root, "kernel").path, "-initrd", File(root, "initrd").path,
         "-append", if (state.networkMode == NetworkMode.INTERNET) "$params cordihost.public=1" else params,
-        "-drive", "file=" + File(root, "root.img").path + ",if=none,format=raw,id=root",
-        "-device", "virtio-blk-pci,drive=root", "-device", "virtio-gpu-pci", "-device", "virtio-serial-pci",
+        "-drive", "file=" + File(root, "root.img").path + ",if=none,format=raw,id=root"
+    ) + devices.flatMap { listOf("-device", it) } + listOf(
         "-chardev", "stdio,id=console,signal=off", "-device", "virtconsole,chardev=console"
     ) + port("frames", frames) + port("replies", replies)
 }
@@ -92,7 +100,8 @@ private class ReceivePort(directory: File, private val name: String) {
 
 /** Optional and explicit. Runs as a normal child of the app, without Shizuku. */
 internal class SoftwareSession(
-    private val context: Context, private val instance: String, private val state: HostState
+    private val context: Context, private val instance: String, private val state: HostState,
+    private val enableVirtioGpu: Boolean = false
 ) : LinuxSession() {
     private val stopped = AtomicBoolean()
     @Volatile private var child: Process? = null
@@ -122,7 +131,9 @@ internal class SoftwareSession(
         val root = checkNotNull(config.parentFile)
         val firmware = File(temp, "firmware").apply { mkdirs() }
         val image = context.assets.open("guest/manifest.json").bufferedReader().use { GuestImage.parse(it.readText()) }
-        val builder = ProcessBuilder(softwareCommand(native, root, firmware, image.params, state, frames.path, replies.path))
+        val builder = ProcessBuilder(softwareCommand(
+            native, root, firmware, image.params, state, frames.path, replies.path, enableVirtioGpu
+        ))
             .directory(root)
         builder.environment().apply {
             clear()

@@ -478,7 +478,8 @@ private fun Details(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            VmResources(state, host::memory, host::diskSize, host::cpu, host::networkMode, wipe, host::networkUsage)
+            VmResources(state, host::memory, host::diskSize, host::cpu, host::networkMode, wipe, host::networkUsage,
+                host::softwareVirtioGpu)
             Section("桌面图形") {
                 GraphicsControls(host, state)
                 if (state.activeGuest) PerformancePanel(host)

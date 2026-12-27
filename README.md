@@ -62,7 +62,7 @@ CordiHost 把一台 Debian 13 电脑装进 Android。手机竖着用手指操作
 
 如果出现黑屏、驱动异常或耗电增加，可以随时选「兼容模式」使用 Android Canvas。初始化或提交失败时会自动回退。实际渲染器可在桌面设置中查看。SwiftShader 等软件渲染器仍由 CPU 执行。此加速覆盖手机端的应用画面显示，Debian 内仍由 Xvfb 运行桌面。
 
-软件模拟来宾现在还会枚举一个 `virtio-gpu-pci` 设备。系统盘的 initramfs 预加载 `virtio_gpu` DRM 驱动，`cordi` 用户加入 `video` 和 `render` 组。会话能力包含 `virtio-gpu-v1` 时，表示来宾已经出现 virtio DRM card 和 render 节点，性能面板会显示这一状态。这是后续 Linux GPU 加速的 2D 设备闭环，当前桌面仍由 Xvfb 抓图，尚未切换到 Xorg、VirGL、Vulkan 或 GPU 直通。AVF 设备是否提供 virtio-gpu 取决于设备厂商的虚拟机配置。
+ARM64 QEMU smoke 会额外挂载一个 `virtio-gpu-pci` 设备验证来宾 DRM 链路。系统盘的 initramfs 预加载 `virtio_gpu` DRM 驱动，`cordi` 用户加入 `video` 和 `render` 组。来宾只在同一个 virtio-gpu 驱动同时提供 DRM card、匹配的 render 节点和 `/dev/dri` 字符设备时发布 `virtio-gpu-v1`，性能面板会显示这一状态。软件模拟的「虚拟机资源」里可选择「virtio-gpu（实验）」来挂载同一设备，默认仍保持稳定的专用显示 virtio-serial 通道。部分 Termux headless QEMU 组合会让两个设备的专用显示端口无法枚举，遇到启动失败时切回「兼容显示」。启用后仍会通过 `virtio-gpu-v1` 能力确认 DRM 节点。这是 Linux GPU 加速的 2D 设备闭环，桌面仍由 Xvfb 抓图，尚未切换到 Xorg、VirGL、Vulkan 或 GPU 直通。AVF 设备是否提供 virtio-gpu 取决于设备厂商的虚拟机配置。
 
 ### 触屏、键鼠和中文
 

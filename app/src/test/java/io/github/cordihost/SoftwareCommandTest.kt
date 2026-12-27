@@ -16,6 +16,11 @@ class SoftwareCommandTest {
     private fun command(state: HostState = software, root: String = "/private/vm", boot: String = params) =
         softwareCommand(File("/apk/lib"), File(root), File("/cache/firmware"), boot, state)
 
+    private fun gpuCommand() = softwareCommand(
+        File("/apk/lib"), File("/private/vm"), File("/cache/firmware"), params, software,
+        enableVirtioGpu = true
+    )
+
     private fun List<String>.values(flag: String) = indices.filter { this[it] == flag }.map { this[it + 1] }
 
     @Test fun twoCoreDefaultLeavesCapacityForAndroidWithoutCappingExplicitChoices() {
@@ -60,9 +65,17 @@ class SoftwareCommandTest {
         assertEquals("/private/vm/kernel", args.values("-kernel").single())
         assertEquals("/private/vm/initrd", args.values("-initrd").single())
         assertEquals("file=/private/vm/root.img,if=none,format=raw,id=root", args.values("-drive").single())
-        assertEquals(listOf("virtio-blk-pci,drive=root", "virtio-gpu-pci", "virtio-serial-pci", "virtconsole,chardev=console"),
+        assertEquals(listOf("virtio-blk-pci,drive=root", "virtio-serial-pci", "virtconsole,chardev=console"),
             args.values("-device"))
         assertEquals("stdio,id=console,signal=off", args.values("-chardev").single())
+    }
+
+    @Test fun virtioGpuIsExplicitAndKeepsTheDedicatedSerialBus() {
+        val args = gpuCommand()
+        assertEquals(
+            listOf("virtio-blk-pci,drive=root", "virtio-gpu-pci", "virtio-serial-pci", "virtconsole,chardev=console"),
+            args.values("-device")
+        )
     }
 
     @Test fun optionalOutputPortsHaveDifferentFixedTypesAndPrivateSocketPaths() {

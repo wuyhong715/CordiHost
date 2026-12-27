@@ -1,7 +1,6 @@
 #!/usr/bin/python3
 """Dispatch the user session over hvc0, independent of any one terminal."""
 import importlib.util
-import glob
 import os
 import pwd
 import select
@@ -22,6 +21,7 @@ agents = bundled('cordi_agent')
 terminals = bundled('cordi_terminals')
 displays = bundled('cordi_desktop')
 wire = bundled('cordi_wire')
+graphics = bundled('cordi_graphics')
 
 
 def configure_session():
@@ -58,11 +58,7 @@ def session(serial):
             b'document-v1 pointer-v2 windows-v2 wire-v2e watch-v1 upload-zlib-v1')
     # A virtio-gpu device is optional. Report it only when the DRM driver and
     # render node are both present so callers can safely select a GPU path.
-    gpu_driver = any(
-        os.path.basename(os.path.realpath(path)) == 'virtio_gpu'
-        for path in glob.glob('/sys/class/drm/card[0-9]/device/driver')
-    )
-    if gpu_driver and glob.glob('/dev/dri/renderD[0-9]*'):
+    if graphics.virtio_gpu_ready():
         caps += b' virtio-gpu-v1'
     if console.frames is not None:
         caps += b' display-port-v1'

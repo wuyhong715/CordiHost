@@ -54,6 +54,7 @@ cp /src/files/exchange.py "$root/usr/local/lib/cordi_exchange.py"
 cp /src/files/terminals.py "$root/usr/local/lib/cordi_terminals.py"
 cp /src/files/desktop.py "$root/usr/local/lib/cordi_desktop.py"
 cp /src/files/wire.py "$root/usr/local/lib/cordi_wire.py"
+cp /src/files/graphics.py "$root/usr/local/lib/cordi_graphics.py"
 # Prepare the bridge modules with the image's Python. First login can use
 # the normal source-validated caches without compiling on the emulated CPU.
 chroot "$root" python3 -I -m compileall -q --invalidation-mode timestamp /usr/local/lib

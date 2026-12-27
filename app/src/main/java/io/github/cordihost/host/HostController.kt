@@ -62,6 +62,7 @@ class HostController(
         HostState(
             networkMode = initialNetwork,
             preferGles = prefs.getBoolean("preferGles", true),
+            softwareVirtioGpu = prefs.getBoolean("softwareVirtioGpu", false),
             deviceMemoryMiB = ActivityManager.MemoryInfo().also {
                 context.getSystemService(ActivityManager::class.java).getMemoryInfo(it)
             }.totalMem.div(1024 * 1024).toInt(),
@@ -472,7 +473,8 @@ class HostController(
                     service = host
                     withContext(Dispatchers.IO) { GuestSession(host, instance, current.value) }
                 }
-                Backend.SOFTWARE -> SoftwareSession(context, instance, current.value)
+                Backend.SOFTWARE -> SoftwareSession(context, instance, current.value,
+                    current.value.softwareVirtioGpu)
                 Backend.NATIVE -> withContext(Dispatchers.IO) {
                     endpoint.listen()
                     LocalSession(context, endpoint.socketName)
@@ -615,6 +617,12 @@ class HostController(
     internal fun preferGles(enabled: Boolean) {
         prefs.edit { putBoolean("preferGles", enabled) }
         current.update { it.copy(preferGles = enabled) }
+    }
+
+    internal fun softwareVirtioGpu(enabled: Boolean) {
+        if (current.value.busy || current.value.deleting) return
+        prefs.edit { putBoolean("softwareVirtioGpu", enabled) }
+        current.update { it.copy(softwareVirtioGpu = enabled) }
     }
 
     fun requestFrame(force: Boolean) {
