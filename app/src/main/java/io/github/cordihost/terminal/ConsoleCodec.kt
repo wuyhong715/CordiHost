@@ -41,6 +41,36 @@ object ConsoleCodec {
             .put(prefix).put(header).put(data, 0, count).array()
     }
 
+    /** The Linux hvc console driver consumes Ctrl-O before the tty layer,
+     * even in raw mode. Quote it and DLE on the host-to-guest direction.
+     * The reverse path and dedicated display port remain byte-transparent. */
+    internal fun hvc(message: ByteArray): ByteArray {
+        if (message.size < 4 || message[2] != '2'.code.toByte()) return message
+        val start = message.indexOf(10) + 1
+        require(start in 8..33)
+        var extra = 0
+        for (i in start until message.size) {
+            if (message[i] == 15.toByte() || message[i] == 16.toByte()) extra++
+        }
+        if (extra == 0) return message
+        val size = message.size - start
+        // Adversarial or repetitive contents cannot expand beyond Base64.
+        if (extra * 3 > size) return legacy(message)
+        val end = (5 until start).first { message[it] == 32.toByte() }
+        val kind = String(message, 4, end - 4, Charsets.US_ASCII)
+        val header = "CH2 $kind ${size + extra}\n".toByteArray()
+        val result = header.copyOf(header.size + size + extra)
+        var n = header.size
+        for (i in start until message.size) {
+            val byte = message[i]
+            if (byte == 15.toByte() || byte == 16.toByte()) {
+                result[n++] = 16
+                result[n++] = (byte + 64).toByte()
+            } else result[n++] = byte
+        }
+        return result
+    }
+
     internal fun legacy(message: ByteArray): ByteArray {
         if (message.size < 4 || message[2] != '2'.code.toByte()) return message
         val end = message.indexOf(10)

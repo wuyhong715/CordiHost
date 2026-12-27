@@ -9,6 +9,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 
+/** Exercise the actual hvc0 path, including the request id and every byte
+ * value across multiple reads. The middle block must use safe CH1 fallback. */
+internal fun checkConsoleBytes(files: WorkspaceFiles) = runBlocking(Dispatchers.IO) {
+    val sample = ByteArray(2 * 65536 + 257) {
+        if (it in 65536 until 131072) 15 else it.toByte()
+    }
+    val name = "console-bytes.bin"
+    files.put(name, sample.inputStream()) {}
+    val output = ByteArrayOutputStream()
+    files.get(files.find(name), output) {}
+    assertArrayEquals(sample, output.toByteArray())
+    android.util.Log.i("CordiCheck", "All 256 byte values and repeated control bytes crossed hvc0 intact")
+}
+
 /** Exercise both live backends with binary data, a multibyte name and a conflict. */
 internal fun roundTrip(files: WorkspaceFiles) = runBlocking(Dispatchers.IO) {
     val bytes = ByteArray(327_681) { (it % 251).toByte() }

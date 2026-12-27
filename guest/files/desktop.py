@@ -1,14 +1,15 @@
 """A local X11 workstation for the unprivileged Debian user.
 
 The display, applications, PTYs and Android foreground service all have
-separate lifetimes. No network display listener is needed. A single worker
-owns the X connection, so launching a GUI or encoding a frame does not stop
-the serial protocol from processing keystrokes, network ACKs or shutdown.
+separate lifetimes. No network display listener is needed. Input and image
+capture each own an X connection. A slow encoder or display port does not
+hold up keystrokes, network ACKs or terminal traffic.
 """
 from collections import OrderedDict, deque
 import io
 import json
 import os
+import queue
 import select
 import struct
 import subprocess
@@ -24,6 +25,8 @@ COMMANDS = (b'FRAME', b'UNWATCH', b'VIEW', b'X', b'APP', b'WINDOWS', b'TEXT', b'
 VIEWERS = {b'editor': '/usr/bin/mousepad', b'images': '/usr/bin/ristretto'}
 CLIP_LIMIT = 8192
 DEVNULL = subprocess.DEVNULL
+QUALITIES = (86, 72, 54, 28)
+MAX_JPEG = 1500000
 
 
 def region(rectangles, width, height):
@@ -45,13 +48,56 @@ def encode(picture, lossless):
         return data.getvalue()
     # Worst-case photos or a full screen of noise must fit the 2 MiB
     # base64 line limit. Always send a complete, decodable image.
-    for quality in (86, 72, 54, 28):
+    for quality in QUALITIES:
         data.seek(0)
         data.truncate()
         picture.save(data, 'JPEG', quality=quality, subsampling=0 if quality == 86 else 2)
-        if data.tell() <= 1500000:
+        if data.tell() <= MAX_JPEG:
             return data.getvalue()
     raise ValueError('画面过大，请降低分辨率')
+
+
+class SharedCapture:
+    """An event-free X connection with one reusable, private MIT-SHM buffer."""
+    def __init__(self, screen, root, path='/usr/local/lib/cordi_capture.so'):
+        import ctypes as c
+        self.c = c
+        self.lib = lib = c.CDLL(path)
+        lib.capture_open.argtypes = [c.c_char_p, c.c_uint32]
+        lib.capture_open.restype = c.c_void_p
+        lib.capture_close.argtypes = [c.c_void_p]
+        lib.capture_close.restype = None
+        lib.capture_read.argtypes = [c.c_void_p, c.POINTER(c.c_int), c.c_int]
+        lib.capture_read.restype = c.c_void_p
+        lib.capture_jpeg.argtypes = [c.c_void_p, c.c_int, c.POINTER(c.c_ulong)]
+        lib.capture_jpeg.restype = c.c_void_p
+        self.session = lib.capture_open(screen.encode('ascii'), root)
+        if not self.session:
+            raise OSError('shared capture unavailable')
+
+    def read(self, area, direct, trim=False):
+        box = (self.c.c_int * 4)(*area)
+        pixels = self.lib.capture_read(self.session, box, int(trim))
+        if not pixels:
+            raise OSError('shared capture failed')
+        if box[2] == 0:
+            return None, None
+        if not direct or (trim and box[2]*box[3] <= 150000):
+            return tuple(box), self.c.string_at(pixels, 4 * box[2] * box[3])
+        # Encode directly from Xvfb's BGRX pixels. No Python copy of a full
+        # image, RGB conversion, or new JPEG buffer for each frame.
+        size = self.c.c_ulong()
+        for quality in QUALITIES:
+            data = self.lib.capture_jpeg(self.session, quality, self.c.byref(size))
+            if not data:
+                raise OSError('JPEG compression failed')
+            if 0 < size.value <= MAX_JPEG:
+                return tuple(box), self.c.string_at(data, size.value)
+        raise ValueError('画面过大，请降低分辨率')
+
+    def close(self):
+        self.lib.capture_close(self.session)
+        self.session = None
 
 
 def clean_title(value):
@@ -151,6 +197,8 @@ class Desktop:
         self.processes = []
         self.display = None
         self.capture = None
+        self.encoder = None
+        self.frames = queue.Queue(maxsize=1)
         self.pointer_position = None
         self.mode = MODES[0]
         self.atoms = {}
@@ -383,6 +431,8 @@ class Desktop:
             self.display.flush()
 
     def resize(self, mode):
+        # No capture may span two XRandR geometries.
+        self.frames.join()
         w, h = mode
         self.release_buttons()
         self.pointer_position = None
@@ -501,7 +551,10 @@ class Desktop:
             # GetImage on the root. On a shared socket that event can land
             # inside the pixel reply, shifting the rows by eight pixels.
             # Keep a separate, event-free reader for image data.
-            self.capture = display.Display(screen)
+            try:
+                self.capture = SharedCapture(screen, self.root.id)
+            except (ImportError, OSError, AttributeError):
+                self.capture = display.Display(screen)
             self.damage = None
             if self.display.has_extension('DAMAGE'):
                 from Xlib.ext import damage
@@ -526,6 +579,10 @@ class Desktop:
         self.thread.join(4)
 
     def _finish(self):
+        if self.encoder is not None:
+            self.frames.put(None)
+            self.encoder.join()
+            self.encoder = None
         self.atoms.clear()
         self.backgrounds.clear()  # closing the server below releases its pixmaps
         self.buttons.clear()
@@ -568,9 +625,31 @@ class Desktop:
             self.display.sync()  # order the reset before the separate read
         return region(bounds, *self.mode)
 
-    def frame(self, request):
+    def _grab(self, area):
         from PIL import Image
-        from Xlib import X
+        from Xlib import X, display
+        raw = None
+        if isinstance(self.capture, SharedCapture):
+            try:
+                patch = area[2:] != self.mode
+                area, raw = self.capture.read(area, self.painted, trim=patch)
+                if not area or (self.painted and (not patch or area[2]*area[3] > 150000)):
+                    return area, raw
+            except OSError:
+                self.capture.close()
+                self.capture = display.Display(os.environ['DISPLAY'])
+        x, y, w, h = area
+        if raw is None:
+            raw = self.capture.screen().root.get_image(x, y, w, h, X.ZPixmap, 0xffffffff).data
+        image = Image.frombytes('RGB', (w, h), raw, 'raw', 'BGRX')
+        if not self.painted and all(hi-lo < 40 for lo, hi in image.getextrema()):
+            return area, None
+        return area, encode(image, (w, h) != self.mode and w*h <= 150000)
+
+    def frame(self, request):
+        # One image credit at a time. A retry must observe whether the
+        # previous image succeeded before consuming fresh damage.
+        self.frames.join()
         now = time.monotonic()
         area = self._damage_bounds()
         watching = request == b'watch'
@@ -588,22 +667,47 @@ class Desktop:
         if not area:
             self.emit(b'JPEG', b'')
             return
-        x, y, w, h = area
-        raw = self.capture.screen().root.get_image(x, y, w, h, X.ZPixmap, 0xffffffff).data
-        image = Image.frombytes('RGB', (w, h), raw, 'raw', 'BGRX')
-        if not self.painted and all(hi-lo < 40 for lo, hi in image.getextrema()):
-            if now-self.waiting > 60:
+        if self.encoder is None:
+            self.encoder = threading.Thread(target=self._encode_frames, name='linux-display', daemon=True)
+            self.encoder.start()
+        self.frames.put((area, now))
+
+    def _encode_frames(self):
+        # Capture, encode and write in strict order. Meanwhile the X input
+        # worker is free to send events to clients, even during a large JPEG.
+        while True:
+            frame = self.frames.get()
+            try:
+                if frame is None:
+                    return
+                if not self.stopping.is_set():
+                    self._publish(*frame)
+            except Exception as error:
+                self.painted = False
+                if not self.stopping.is_set():
+                    try:
+                        self.emit(b'ERROR', str(error).encode()[:512])
+                    except OSError:
+                        self.stopping.set()
+            finally:
+                self.frames.task_done()
+
+    def _publish(self, area, now):
+        area, data = self._grab(area)
+        if not data:
+            if not self.painted and now-self.waiting > 60:
                 raise RuntimeError('桌面尚未绘制，请重新连接')
             self.emit(b'JPEG', b'')
             return
+        x, y, w, h = area
         if (w, h) == self.mode:
             self.last_full = now
-            self.emit(b'JPEG', encode(image, False))
+            self.emit(b'JPEG', data)
             self.painted = True
         else:
             # Small edits, selections and the blinking caret are lossless.
             header = struct.pack('!4H', *self.mode, x, y)
-            self.emit(b'PATCH', header + encode(image, w*h <= 150000))
+            self.emit(b'PATCH', header + data)
 
     def windows(self):
         from Xlib import X

@@ -7,6 +7,7 @@ import io.github.cordihost.avf.GuestImage
 import io.github.cordihost.avf.GuestStore
 import io.github.cordihost.host.HostState
 import io.github.cordihost.host.NetworkMode
+import io.github.cordihost.host.ProcessErrors
 import io.github.cordihost.host.RuntimePolicy
 import java.io.File
 import java.io.IOException
@@ -127,28 +128,11 @@ internal class SoftwareSession(
             socketPath?.delete()
             return
         }
-        // Keep emulator diagnostics separate from the framed byte stream.
-        val errors = StringBuffer()
-        val drain = thread(name = "debian-stderr", isDaemon = true) {
-            runCatching {
-                process.errorStream.bufferedReader().use { reader ->
-                    val buf = CharArray(1024)
-                    while (true) {
-                        val n = reader.read(buf)
-                        if (n < 0) break
-                        synchronized(errors) {
-                            errors.append(buf, 0, n)
-                            if (errors.length > 2048) errors.delete(0, errors.length - 2048)
-                        }
-                    }
-                }
-            }
-        }
+        val errors = ProcessErrors(process.errorStream, "debian-stderr")
         process.inputStream.use { readConsole(it, consume) }
         val code = process.waitFor()
-        drain.join(800)
         if (code != 0 && !stopped.get()) {
-            val detail = errors.toString().replace(root.path, "[磁盘]").replace(native.path, "[程序]").trim().takeLast(320)
+            val detail = errors.failureDetail(root.path to "[磁盘]", native.path to "[程序]")
             consume(Packet("FAIL", "软件虚拟机已退出（$code） $detail".toByteArray()))
         }
     }

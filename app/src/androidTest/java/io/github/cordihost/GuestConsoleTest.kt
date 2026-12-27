@@ -113,6 +113,7 @@ class GuestConsoleTest {
             assertOutput(host, "curl --noproxy '*' -4 -fsSI --max-time 42 https://deb.debian.org/debian/ >/dev/null && echo TLS-''PASS", "TLS-PASS")
             assertOutput(host, "curl -x http://127.0.0.1:3128 -fsSI --max-time 40 https://deb.debian.org/debian/ >/dev/null && echo PROXY-''PASS", "PROXY-PASS")
             assertOutput(host, "echo persisted > ~/cordihost-test && echo DISK-''OK", "DISK-OK")
+            checkConsoleBytes(checkNotNull(host.activeFiles))
             roundTrip(checkNotNull(host.activeFiles))
             assertOutput(host, "test \"$(stat -c %s 'Share/测试项目 01.bin')\" = 327681 && echo SHARE-''OK", "SHARE-OK")
             compose.runOnUiThread { host.keys("clear\r") }

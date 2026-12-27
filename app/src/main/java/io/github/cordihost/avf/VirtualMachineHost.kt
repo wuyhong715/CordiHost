@@ -8,6 +8,7 @@ import android.os.Process
 import android.system.Os
 import android.system.OsConstants
 import androidx.annotation.Keep
+import io.github.cordihost.host.ProcessErrors
 import io.github.cordihost.host.RuntimePolicy
 import java.io.File
 import java.util.Base64
@@ -180,14 +181,18 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
                 try {
                     val config = store.prepare(memoryMiB, diskGiB, internet) { status("PREP", it) }
                     status("BOOT", "CordiHost")
+                    // AOSP vm run otherwise duplicates stdout for both the
+                    // serial console and VM log. Keep hvc0 byte-transparent.
                     val process = ProcessBuilder(
-                        VM, "run", "--name", "CordiHost", "--cpu-topology", topology, config.path
-                    ).redirectErrorStream(true).start()
+                        VM, "run", "--name", "CordiHost", "--cpu-topology", topology,
+                        "--log", "/dev/null", config.path
+                    ).start()
                     child = process
                     if (cancelled.get()) {
                         process.destroyForcibly()
                         return
                     }
+                    val errors = ProcessErrors(process.errorStream, "avf-stderr")
                     thread(name = "avf-console-in", isDaemon = true) {
                         runCatching {
                             val peer = ParcelFileDescriptor.dup(console.fileDescriptor)
@@ -206,7 +211,10 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
                     // vm run holds the AVF binder for the lifetime of the VM.
                     process.inputStream.use { input -> input.copyTo(writer, 32768) }
                     val code = process.waitFor()
-                    if (code != 0) status("EXIT", code.toString())
+                    if (code != 0 && !cancelled.get()) {
+                        val detail = errors.failureDetail(checkNotNull(config.parent) to "[磁盘]")
+                        status("FAIL", "AVF 已退出（$code） $detail")
+                    }
                 } catch (e: Exception) {
                     runCatching { status("FAIL", (e.message ?: "AVF 启动失败").take(512)) }
                 }

@@ -2,7 +2,9 @@
 const root = document.getElementById('terminal');
 const term = new Terminal({
     fontFamily: 'monospace',
-    fontSize: 13, lineHeight: 1.2, cursorBlink: true, scrollback: 4000, minimumContrastRatio: 4.5,
+    // A static cursor lets WebView stop drawing at an idle prompt. Programs
+    // can still select their own cursor via terminal control sequences.
+    fontSize: 13, lineHeight: 1.2, cursorBlink: false, scrollback: 4000, minimumContrastRatio: 4.5,
     theme: {
         foreground: '#e1e8e7', background: '#0c1114', cursor: '#7ce5c3',
         selectionBackground: '#2b504b', green: '#83d7a2', blue: '#82bcff',

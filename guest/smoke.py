@@ -72,6 +72,61 @@ def expect_output(marker):
     raise AssertionError(output[-600:])
 
 
+def verify_shared_capture():
+    # The compatibility reader can also produce a valid picture. Exercise
+    # MIT-SHM on the running ARM64 guest independently and compare pixels in
+    # a static piece of wallpaper, away from the clock, pointer and caret.
+    probe = b"""
+from io import BytesIO
+import os
+from PIL import Image
+from Xlib import X, display
+from cordi_desktop import SharedCapture
+d = display.Display()
+root = d.screen().root
+reader = SharedCapture(os.environ['DISPLAY'], root.id)
+try:
+    box = (850, 248, 107, 81)
+    old = root.get_image(*box, X.ZPixmap, 0xffffffff).data
+    assert reader.read(box, False) == (box, old)
+    for w, h in ((1024, 640), (511, 317), (1024, 640)):
+        area, data = reader.read((0, 0, w, h), True)
+        assert area == (0, 0, w, h)
+        image = Image.open(BytesIO(data))
+        image.load()
+        assert image.format == 'JPEG' and image.size == (w, h)
+    win = root.create_window(850, 248, 107, 81, 0, X.CopyFromParent,
+                             override_redirect=1, background_pixel=0x010203)
+    win.map()
+    d.sync()
+    reader.read((0, 0, 1024, 640), False)
+    assert reader.read(box, False, True) == (None, None)
+    ink = win.create_gc(foreground=0x55aade)
+    win.fill_rectangle(ink, 14, 3, 10, 7)
+    d.sync()
+    area, data = reader.read(box, False, True)
+    assert area == (863, 250, 12, 9), area
+    assert data == root.get_image(*area, X.ZPixmap, 0xffffffff).data
+    assert reader.read(box, False, True) == (None, None)
+    win.destroy()
+    d.sync()
+finally:
+    reader.close()
+    d.close()
+"""
+    command = (b"echo " + base64.b64encode(probe) +
+               b" | base64 -d | PYTHONPATH=/usr/local/lib python3 - && echo CAPTURE-''OK || echo CAPTURE-''FAIL\r")
+    assert len(command) < 4096
+    send(b'IN', command)
+    output = bytearray()
+    for _ in range(60):
+        output.extend(receive(b'OUT', 50))
+        if b'CAPTURE-OK' in output or b'CAPTURE-FAIL' in output:
+            break
+    assert b'CAPTURE-OK' in output, output[-640:]
+    print('MIT-SHM raw pixels and repeated direct JPEG capture passed', flush=True)
+
+
 def verify_font_cache():
     # Report all three conditions independently. Split the marker in the
     # shell input to avoid matching readline's echo of our own command.
@@ -229,7 +284,7 @@ try:
     caps = receive(b'CAPS', 240).split()
     assert {b'share-v2', b'public-v1', b'preview-v1', b'agent-v1', b'grow-v1',
             b'tabs-v1', b'surface-v1', b'document-v1', b'pointer-v2', b'windows-v2'}.issubset(caps)
-    assert {b'wire-v2', b'watch-v1'} <= set(caps)
+    assert {b'wire-v2e', b'watch-v1'} <= set(caps)
     assert receive(b'HELLO') == b'debian-13 arm64 v1'
     print('QEMU start to HELLO ms', round((time.monotonic() - started)*1000), flush=True)
     send(b'SIZE', b'95 32')
@@ -322,6 +377,7 @@ try:
             break
     assert b'pointer 320 241' in output, output
     print('Desktop and touch coordinates passed', flush=True)
+    verify_shared_capture()
     verify_workstation()
     # Check the actual ext4 image after XTerm and all GTK clients have
     # started as cordi. A stale system cache leaves duplicate user caches.

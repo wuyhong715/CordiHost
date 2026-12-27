@@ -8,6 +8,7 @@ import time
 
 MAX_LINE = 128 * 1024
 MAX_RAW = 65536 + 32
+MAX_QUOTED = MAX_RAW * 4 // 3
 RAW_INPUT = frozenset((b'IN', b'TABIN', b'NETRX', b'UDPRX', b'AREPLY', b'FPAGE', b'FWRITE',
                        b'TEXT', b'SUBMIT', b'OPENFILE'))
 FRAMES = frozenset((b'JPEG', b'PATCH'))
@@ -107,6 +108,14 @@ class Console:
                 self.pending = None
                 body = bytes(memoryview(self.buffer)[pos:pos+length])
                 pos += length
+                # hvc0 intercepts Ctrl-O before the tty raw-mode setting.
+                # Only Android-to-guest CH2 bodies use DLE byte stuffing.
+                if b'\x0f' in body or re.search(rb'\x10(?![OP])', body):
+                    raise ValueError('invalid console escape')
+                if b'\x10' in body:
+                    body = body.replace(b'\x10O', b'\x0f').replace(b'\x10P', b'\x10')
+                if len(body) > MAX_RAW:
+                    raise ValueError('oversized binary payload')
                 yield kind, body
                 continue
             end = self.buffer.find(b'\n', pos)
@@ -121,7 +130,7 @@ class Console:
             if line.startswith(b'CH2 ') and self.binary:
                 kind, _, size = line[4:].partition(b' ')
                 if (kind not in RAW_INPUT or not 1 <= len(size) <= 5 or
-                        not size.isdigit() or int(size) > MAX_RAW):
+                        not size.isdigit() or int(size) > MAX_QUOTED):
                     raise ValueError('invalid binary header')
                 self.pending = kind, int(size)
             elif line.startswith(b'CH1 '):

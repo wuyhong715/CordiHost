@@ -37,6 +37,21 @@ class DesktopTest {
         assertEquals(5, sent.count { it == "WINDOWS" })
     }
 
+    @Test fun oneOutstandingFrameWhileTheEmulatedDesktopIsStarting() {
+        val requests = mutableListOf<String>()
+        val link = DesktopLink({ requests.add(it.decodeToString().split(' ')[1]); true }) {}
+        fun request(at: Long, force: Boolean = false) = link.requestFrame(force, true, watch = true, now = at)
+        request(100, true)
+        for (time in 101L..60099L step 4000) request(time)
+        assertEquals(listOf("FRAME"), requests)
+        request(60100)
+        assertEquals(listOf("FRAME", "FRAME"), requests)
+        link.receive(Packet("JPEG", byteArrayOf()))
+        request(60200)
+        link.hidden()
+        assertEquals(listOf("FRAME", "FRAME", "FRAME", "UNWATCH"), requests)
+    }
+
     @Test fun directTouchDoubleClicksRespectTheCurrentZoomAndAdjacentTargets() {
         val v = DesktopViewport()
         v.layout(360, 600, 720, 1200)

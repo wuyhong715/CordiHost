@@ -54,7 +54,7 @@ def session(serial):
     agent = agents.Agent(emit)
     agent.start()
     caps = (b'share-v1 share-v2 public-v1 preview-v1 agent-v1 grow-v1 tabs-v1 surface-v1 '
-            b'document-v1 pointer-v2 windows-v2 wire-v2 watch-v1')
+            b'document-v1 pointer-v2 windows-v2 wire-v2e watch-v1')
     if console.frames is not None:
         caps += b' display-port-v1'
     emit(b'CAPS', caps)

@@ -31,6 +31,7 @@ class ConsoleView(
     private class Page(val reply: JavaScriptReplyProxy, val output: TerminalOutput)
     private val page = MutableStateFlow<Page?>(null)
     private var released = false
+    private var wantKeyboard = false
 
     init {
         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -77,7 +78,8 @@ class ConsoleView(
                             "ready" -> {
                                 if (current?.reply === reply) return@runCatching
                                 page.value = Page(reply, TerminalOutput(history))
-                                if (resources.configuration.keyboard == Configuration.KEYBOARD_QWERTY &&
+                                if (wantKeyboard) keyboard()
+                                else if (resources.configuration.keyboard == Configuration.KEYBOARD_QWERTY &&
                                     resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO &&
                                     history === host.terminal && isAttachedToWindow) {
                                     requestFocus()
@@ -104,12 +106,13 @@ class ConsoleView(
     internal suspend fun renderOutput() {
         page.collectLatest { current ->
             if (current == null) return@collectLatest
+            val binary = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
             while (true) {
                 val bytes = current.output.next()
                 if (current !== page.value) return@collectLatest
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)) {
+                if (binary) {
                     current.reply.postMessage(bytes)
-                } else if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                } else {
                     current.reply.postMessage(Base64.getEncoder().encodeToString(bytes))
                 }
             }
@@ -123,9 +126,18 @@ class ConsoleView(
     }
 
     fun keyboard() {
+        if (released || history !== host.terminal) return
+        val current = page.value
+        wantKeyboard = current == null
+        if (current == null) return
         requestFocus()
         evaluateJavascript("window.focusInput()") {
-            context.getSystemService(InputMethodManager::class.java).showSoftInput(this, 0)
+            // The user can switch tabs while WebView is acquiring focus.
+            // Never show an IME for a released or background document.
+            if (!released && page.value === current && history === host.terminal &&
+                isAttachedToWindow && isFocused) {
+                context.getSystemService(InputMethodManager::class.java).showSoftInput(this, 0)
+            }
         }
     }
 

@@ -34,7 +34,9 @@ class TransportTest(unittest.TestCase):
 
     def test_arbitrary_fragmentation_and_pipelined_data(self):
         body = bytes(range(256)) * 256 + b'\x00\x01\n\r'
-        data = (b'noise\nCH1 WIRE djI=\n' + wire.header(b'FWRITE', len(body)) + body +
+        quoted = body.replace(b'\x10', b'\x10P').replace(b'\x0f', b'\x10O')
+        self.assertNotIn(b'\x0f', quoted)
+        data = (b'noise\nCH1 WIRE djI=\n' + wire.header(b'FWRITE', len(quoted)) + quoted +
                 b'CH1 X a2V5IEE=\nCH2 NETRX 0\nCH2 NETRX 6\n\n\n\x00\xff\r\nCH1 STOP \n')
         for block in (1, 7, 4095, 32768, len(data)):
             console = wire.Console(self.writer.fileno())
@@ -65,7 +67,8 @@ class TransportTest(unittest.TestCase):
         self.assertFalse(self.console.dedicated)
 
     def test_invalid_headers_are_rejected_before_processing_body(self):
-        for bad in (b'CH2 FWRITE -1\n', b'CH2 FWRITE 65569\n', b'CH2 FWRITE 0x10\n',
+        for bad in (b'CH2 FWRITE -1\n', b'CH2 FWRITE 87425\n', b'CH2 FWRITE 65569\n' + b'x'*65569,
+                    b'CH2 FWRITE 1\n\x0f', b'CH2 NETRX 1\n\x10', b'CH2 NETRX 2\n\x10q', b'CH2 FWRITE 0x10\n',
                     b'CH2 STOP 1\n', b'CH2 NETRX 12x\n', b'Z' * (wire.MAX_LINE + 1)):
             console = wire.Console(self.writer.fileno())
             console.negotiate(b'v2')

@@ -121,6 +121,7 @@ internal class DesktopLink(
     val windows = clients.asStateFlow()
     @Volatile var performance = Performance()
     @Volatile private var frameAt = 0L
+    @Volatile private var deadline = 0L
     @Volatile private var watching = false
     private val completed = Channel<Unit>(Channel.CONFLATED)
     private var windowsAt = 0L
@@ -169,7 +170,7 @@ internal class DesktopLink(
         }
         val issued = frameAt
         while (waiting.get()) {
-            val remaining = issued + 12000 - SystemClock.elapsedRealtime()
+            val remaining = deadline - SystemClock.elapsedRealtime()
             if (remaining <= 0 || withTimeoutOrNull(remaining) { completed.receive() } == null) break
         }
         val minimum = if (software) 66L else 33L
@@ -181,20 +182,24 @@ internal class DesktopLink(
         if (watching && waiting.get()) send(ConsoleCodec.guest("UNWATCH"))
     }
 
-    @Synchronized fun requestFrame(force: Boolean, modern: Boolean, watch: Boolean = false) {
-        val now = SystemClock.elapsedRealtime()
+    @Synchronized fun requestFrame(
+        force: Boolean, modern: Boolean, watch: Boolean = false, now: Long = SystemClock.elapsedRealtime()
+    ) {
         differential = modern
         watching = watch
         if (force) {
             needsFull.set(true)
             unchanged.set(0)
         }
-        if (waiting.get() && now - frameAt < 12000) {
+        if (waiting.get() && now < deadline) {
             if (force && watch) send(ConsoleCodec.guest("UNWATCH"))
             return
         }
         if (waiting.getAndSet(true)) needsFull.set(true)
         frameAt = now
+        // A cold Xvfb + window manager can take tens of seconds on TCG.
+        // Don't queue duplicate, full-resolution captures during startup.
+        deadline = now + if (watch && picture.value == null) 60000L else 12000L
         val option = when {
             needsFull.getAndSet(false) || picture.value == null -> "force"
             watch -> "watch"

@@ -67,6 +67,30 @@ class PerformanceTest {
         }
     }
 
+    @Test fun everyHostToGuestBodySurvivesTheLinuxConsoleDriver() {
+        val raw = ByteArray(65536) { it.toByte() }
+        val plain = ConsoleCodec.chunk("FWRITE", 0x0f100f10, raw)
+        val wire = ConsoleCodec.hvc(plain)
+        assertFalse(wire.contains(15))
+        val header = wire.indexOf(10)
+        assertEquals("CH2 FWRITE 66056", String(wire, 0, header, Charsets.US_ASCII))
+        assertEquals(66056, wire.size - header - 1)
+        val decoded = ByteArray(65540)
+        var n = header + 1
+        for (i in decoded.indices) {
+            val code = wire[n++]
+            decoded[i] = if (code == 16.toByte()) (wire[n++] - 64).toByte() else code
+        }
+        assertEquals(n, wire.size)
+        assertArrayEquals(ByteBuffer.allocate(65540).putInt(0x0f100f10).put(raw).array(), decoded)
+        val tiny = ConsoleCodec.chunk("NETRX", 7, byteArrayOf(0, 1, 2, 3))
+        assertSame(tiny, ConsoleCodec.hvc(tiny))
+        val repeated = ConsoleCodec.chunk("NETRX", 8, ByteArray(16384) { 15 })
+        assertArrayEquals(ConsoleCodec.legacy(repeated), ConsoleCodec.hvc(repeated))
+        val control = ConsoleCodec.guest("IN", byteArrayOf(15, 16))
+        assertSame(control, ConsoleCodec.hvc(control))
+    }
+
     @Test fun inputTimingExcludesAlreadyDecodingFramesAndDuplicateDraws() {
         var elapsed = 50L
         val perf = Performance { elapsed * 1_000_000L }

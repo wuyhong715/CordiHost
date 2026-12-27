@@ -1,5 +1,6 @@
 package io.github.cordihost
 
+import io.github.cordihost.host.ProcessErrors
 import io.github.cordihost.terminal.*
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -49,6 +50,27 @@ class ConsoleTest {
         }
     }
 
+    @Test fun inputBypassesAFullBulkLaneButCannotStarveIt() = runBlocking {
+        QueuedSession().use { channel ->
+            val bulk = channel.fill()
+            val input = List(18) { ConsoleCodec.guest("X", "key $it".toByteArray()) }
+            input.forEach { assertTrue(channel.send(it)) }
+            val queued = async(start = CoroutineStart.UNDISPATCHED) { channel.enqueue(byteArrayOf(2)) }
+            assertFalse(queued.isCompleted)
+            channel.run {}
+            assertTrue(queued.await())
+            val expected = ByteArrayOutputStream()
+            input.forEachIndexed { index, packet ->
+                if (index == 8 || index == 16) expected.write(1)
+                expected.write(packet)
+            }
+            expected.write(ByteArray(bulk - 2) { 1 })
+            expected.write(2)
+            assertArrayEquals(expected.toByteArray(), channel.delivered.toByteArray())
+            assertFalse(channel.send(input.first()))
+        }
+    }
+
     @Test fun shutdownUnblocksPendingSenders() = runBlocking {
         val channel = QueuedSession()
         channel.fill()
@@ -57,6 +79,15 @@ class ConsoleTest {
         channel.close()
         assertFalse(withTimeout(2000) { waiting.await() })
         assertFalse(channel.send(byteArrayOf(3)))
+    }
+
+    @Test fun vmDiagnosticsAreBoundedAndSeparateFromProtocolTraffic() {
+        val stderr = "discard".repeat(1024) + "\nCH2 JPEG 999999\n/virtual/disk/vm.json failed"
+        val detail = ProcessErrors(stderr.byteInputStream(), "stderr-test")
+            .failureDetail("/virtual/disk" to "[磁盘]")
+        assertTrue(detail.endsWith("[磁盘]/vm.json failed"))
+        assertFalse(detail.contains("/virtual/disk"))
+        assertEquals(320, detail.length)
     }
 
     @Test fun fragmentedConsoleAndBootNoise() {

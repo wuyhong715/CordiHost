@@ -107,7 +107,7 @@ abstract class LinuxSession : Session(true) {
     @Volatile private var binary = false
     private var offered = false
     protected open fun openDisplay(consume: (Packet) -> Unit): Boolean = false
-    final override fun encode(data: ByteArray) = if (binary) data else ConsoleCodec.legacy(data)
+    final override fun encode(data: ByteArray) = if (binary) ConsoleCodec.hvc(data) else ConsoleCodec.legacy(data)
 
     internal final override var files: GuestFiles? = null
         private set
@@ -115,7 +115,7 @@ abstract class LinuxSession : Session(true) {
         when (packet.type) {
             "CAPS" -> {
                 val caps = packet.text().split(' ')
-                if (!offered && "wire-v2" in caps) {
+                if (!offered && "wire-v2e" in caps) {
                     offered = true
                     val option = if ("display-port-v1" in caps && openDisplay(consume)) "v2 display" else "v2"
                     send(ConsoleCodec.guest("WIRE", option.toByteArray()))

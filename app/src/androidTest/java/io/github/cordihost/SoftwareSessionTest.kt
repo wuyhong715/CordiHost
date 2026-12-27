@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -13,6 +14,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.cordihost.avf.GuestStore
 import io.github.cordihost.host.*
@@ -107,6 +110,7 @@ class SoftwareSessionTest {
             assertTrue("Expected the dedicated private QEMU display", stats.separateDisplay)
             assertTrue(stats.frames > 0 && stats.displayed > 0)
             assertTrue("watch-v1" in host.state.value.guestCapabilities)
+            checkConsoleBytes(checkNotNull(host.activeFiles))
             secondTerminal()
             shutdown()
 
@@ -260,7 +264,19 @@ class SoftwareSessionTest {
         }
         waitForPage("typeof window.focusInput === 'function' && document.body.innerText.includes('cordi@')")
         compose.onNodeWithContentDescription("显示键盘").performClick()
-        waitForPage("document.activeElement === term.textarea")
+        // DOM focus is established before Android finishes starting the
+        // input connection. Sending a hardware key during that transition
+        // can lose the first character of the fixture's first command.
+        compose.waitUntil(30000) {
+            compose.runOnUiThread {
+                val view = webView(root)
+                view != null && view.isFocused && view.hasWindowFocus() &&
+                    context.getSystemService(InputMethodManager::class.java).isActive(view) &&
+                    ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            }
+        }
+        waitForPage("document.hasFocus() && document.activeElement === term.textarea && !pendingResize")
+        test.waitForIdleSync()
         val activeTab = host.terminal
         var cursor = 0L
         while (true) cursor = activeTab.after(cursor)?.first ?: break

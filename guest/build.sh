@@ -8,12 +8,13 @@ out=/out/guest
 mkdir -p "$out"
 apt-get -o Acquire::Retries=3 update
 apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    mmdebstrap e2fsprogs ca-certificates python3 file initramfs-tools-core gzip lz4 curl gcc libc6-dev
+    mmdebstrap e2fsprogs ca-certificates python3 file initramfs-tools-core gzip lz4 curl gcc libc6-dev \
+    libxcb1-dev libxcb-shm0-dev libturbojpeg0-dev
 packages=(
     linux-image-arm64 initramfs-tools lz4 busybox-static kmod e2fsprogs util-linux
     bash ca-certificates sudo tini procps iproute2 less nano curl git openssh-client rsync tmux
     python3-venv unzip build-essential pkg-config
-    python3 python3-pil python3-xlib python3-gi gir1.2-gtk-3.0
+    libxcb-shm0 libturbojpeg0 python3 python3-pil python3-xlib python3-gi gir1.2-gtk-3.0
     xvfb x11-xserver-utils x11-utils xterm icewm xclip xdotool wmctrl
     fontconfig xfonts-base fonts-dejavu-core fonts-wqy-microhei x11-apps locales
     dbus-x11 xfconf libgarcon-common xdg-user-dirs xdg-utils desktop-file-utils
@@ -35,6 +36,10 @@ kver=$(basename "$root"/lib/modules/*)
 mkdir -p "$root/usr/local/lib"
 cc -std=c17 -O2 -Wall -Wextra -Werror -fPIE -pie -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
     -Wl,-z,relro,-z,now -s /src/cli/cordi.c -o "$root/usr/local/bin/cordi"
+# Local image capture runs entirely as the unprivileged desktop user.
+cc -std=c17 -O2 -Wall -Wextra -Werror -fPIC -shared -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+    -Wl,-z,relro,-z,now,-z,defs -s /src/capture.c -o "$root/usr/local/lib/cordi_capture.so" \
+    -lxcb -lxcb-shm -lturbojpeg
 cp /src/files/agent.py "$root/usr/local/lib/cordi_agent.py"
 cp /src/files/cordi-network.yml "$root/etc/"
 cp /src/files/cordi-net "$root/usr/local/sbin/"
