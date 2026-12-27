@@ -22,15 +22,24 @@ def output_port(expected):
     if expected not in (DISPLAY, FILE_REPLIES):
         raise ValueError('unsupported port')
     directory = '/sys/class/virtio-ports'
-    try:
-        for entry in os.listdir(directory):
-            if not re.fullmatch(r'vport[0-9]+p[0-9]+', entry):
-                continue
-            with open(f'{directory}/{entry}/name', 'rb') as name:
-                if name.read(64).strip() == expected:
-                    return os.open('/dev/' + entry, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except OSError:
-        pass  # AVF, single-port QEMU, or an unavailable optional backend.
+    # A virtio-gpu PCI device can finish probing after virtio-serial. Keep the
+    # optional port negotiation from racing that enumeration, while returning
+    # immediately on AVF guests that do not expose the sysfs directory.
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            for entry in os.listdir(directory):
+                if not re.fullmatch(r'vport[0-9]+p[0-9]+', entry):
+                    continue
+                with open(f'{directory}/{entry}/name', 'rb') as name:
+                    if name.read(64).strip() == expected:
+                        return os.open('/dev/' + entry, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError:
+            if not os.path.isdir(directory):
+                break  # AVF, single-port QEMU, or an unavailable backend.
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
     return None
 
 
