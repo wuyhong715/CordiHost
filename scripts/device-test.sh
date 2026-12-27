@@ -15,12 +15,12 @@ capture() {
         software-tabs software-progress \
         desktop-picker desktop-settings desktop-performance desktop-portrait desktop-fullscreen desktop-keyboard desktop-windows desktop-files \
         desktop-editor desktop-software desktop-clipboard desktop-images desktop-file-copy desktop-maximized desktop-scroll \
-        desktop-installed desktop-geany desktop-debug; do
+        desktop-installed desktop-geany desktop-debug desktop-resize-debug; do
         if adb shell run-as io.github.cordihost test -s "files/$file.png"; then
             adb exec-out run-as io.github.cordihost cat "files/$file.png" > "evidence/$file.png"
         fi
     done
-    for file in tiles gles power presentation scroll software-power; do
+    for file in tiles gles resize power presentation scroll software-power; do
         if adb shell run-as io.github.cordihost test -s "files/$file.json"; then
             adb exec-out run-as io.github.cordihost cat "files/$file.json" > "evidence/$file.json"
         fi
@@ -159,7 +159,7 @@ trace_pid=$!
 adb shell am instrument -w -r -e notClass "$test_class" -e projectFixture "$fixture" \
     -e cordiScreenTest true -e cordiTrace true "$runner" | tee evidence/device.txt
 grep -Eq 'OK \([1-9][0-9]* tests?\)' evidence/device.txt
-for file in power gles presentation scroll; do
+for file in power gles resize presentation scroll; do
     adb shell run-as io.github.cordihost test -s "files/$file.json"
 done
 timeout 120 tail --pid="$trace_pid" -f /dev/null

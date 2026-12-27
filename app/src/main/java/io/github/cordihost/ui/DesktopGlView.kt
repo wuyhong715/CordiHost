@@ -28,6 +28,7 @@ internal class DesktopGlView(
     private var scene: DesktopScene? = null
     private var bufferWidth = 0
     private var bufferHeight = 0
+    private var generation = 0L
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -43,7 +44,12 @@ internal class DesktopGlView(
 
     private fun submit() {
         val frame = scene ?: return
-        if (bufferWidth > 0 && bufferHeight > 0) worker?.submit(Draw(frame, bufferWidth, bufferHeight))
+        // The parent gets onSizeChanged before this child is laid out.
+        // Wait for the matching SurfaceView geometry before presenting.
+        if (frame.width != width || frame.height != height) return
+        if (bufferWidth > 0 && bufferHeight > 0) {
+            worker?.submit(Draw(frame, bufferWidth, bufferHeight, generation))
+        }
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -58,6 +64,7 @@ internal class DesktopGlView(
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         bufferWidth = width
         bufferHeight = height
+        generation++
         submit()
     }
 
@@ -79,7 +86,7 @@ internal class DesktopGlView(
     }
 }
 
-private data class Draw(val scene: DesktopScene, val width: Int, val height: Int)
+private data class Draw(val scene: DesktopScene, val width: Int, val height: Int, val generation: Long)
 
 /** A single latest-frame slot. Every snapshot includes enough data to
  * catch the texture up even when input events outpace the display. */
@@ -101,9 +108,9 @@ private class DisplayThread(
             if (failed) return@post
             try {
                 val initial = window == null
-                val gl = window ?: GlWindow().also {
+                val gl = window ?: GlWindow(surface).also {
                     window = it
-                    it.open(surface)
+                    it.open(next.generation)
                 }
                 val start = System.nanoTime()
                 val frame = next.scene.frame
@@ -142,16 +149,18 @@ private class DisplayThread(
 
 private const val EGL_BUFFER_AGE_EXT = 0x313D
 
-private class GlWindow {
+private class GlWindow(private val surface: Surface) {
     private var display = EGL.EGL_NO_DISPLAY
     private var context = EGL.EGL_NO_CONTEXT
     private var window = EGL.EGL_NO_SURFACE
+    private lateinit var config: EGLConfig
+    private var generation = 0L
     private var canQueryAge = false
     private val age = IntArray(1)
     lateinit var texture: DesktopTexture
         private set
 
-    fun open(surface: Surface) {
+    fun open(generation: Long) {
         display = EGL.eglGetDisplay(EGL.EGL_DEFAULT_DISPLAY)
         verify(display != EGL.EGL_NO_DISPLAY)
         verify(EGL.eglInitialize(display, IntArray(1), 0, IntArray(1), 0))
@@ -164,13 +173,11 @@ private class GlWindow {
             EGL.EGL_NONE
         )
         verify(EGL.eglChooseConfig(display, attributes, 0, configs, 0, 1, count, 0) && count[0] > 0)
-        val config = checkNotNull(configs[0])
+        config = checkNotNull(configs[0])
         context = EGL.eglCreateContext(display, config, EGL.EGL_NO_CONTEXT,
             intArrayOf(EGL.EGL_CONTEXT_CLIENT_VERSION, 2, EGL.EGL_NONE), 0)
         verify(context != EGL.EGL_NO_CONTEXT)
-        window = EGL.eglCreateWindowSurface(display, config, surface, intArrayOf(EGL.EGL_NONE), 0)
-        verify(window != EGL.EGL_NO_SURFACE)
-        verify(EGL.eglMakeCurrent(display, window, window, context))
+        bindWindow(generation)
         // KHR_partial_update alone requires declaring the damage via
         // eglSetDamageRegionKHR. Only EXT_buffer_age guarantees retention
         // without that native entry point.
@@ -179,12 +186,31 @@ private class GlWindow {
         texture = DesktopTexture()
     }
 
+    // A resize may leave EGL holding the old, smaller back buffer until
+    // the next swap. An idle desktop has no next frame to repair it. Bind
+    // a fresh window while keeping the GL context, program and texture.
+    private fun bindWindow(generation: Long) {
+        if (window != EGL.EGL_NO_SURFACE) {
+            verify(EGL.eglMakeCurrent(display, EGL.EGL_NO_SURFACE, EGL.EGL_NO_SURFACE, EGL.EGL_NO_CONTEXT))
+            verify(EGL.eglDestroySurface(display, window))
+            window = EGL.EGL_NO_SURFACE
+        }
+        window = EGL.eglCreateWindowSurface(display, config, surface, intArrayOf(EGL.EGL_NONE), 0)
+        verify(window != EGL.EGL_NO_SURFACE)
+        verify(EGL.eglMakeCurrent(display, window, window, context))
+        this.generation = generation
+    }
+
     fun draw(command: Draw): Upload {
-        val bufferAge = if (canQueryAge && EGL.eglQuerySurface(display, window, EGL_BUFFER_AGE_EXT, age, 0)) {
-            age[0]
-        } else {
-            canQueryAge = false
-            0
+        val resized = command.generation != generation
+        if (resized) bindWindow(command.generation)
+        val bufferAge = when {
+            resized || !canQueryAge -> 0
+            EGL.eglQuerySurface(display, window, EGL_BUFFER_AGE_EXT, age, 0) -> age[0]
+            else -> {
+                canQueryAge = false
+                0
+            }
         }
         val upload = texture.draw(command.scene, command.width, command.height, bufferAge)
         verify(EGL.eglSwapBuffers(display, window))
