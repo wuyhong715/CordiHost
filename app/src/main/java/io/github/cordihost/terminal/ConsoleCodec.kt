@@ -14,7 +14,7 @@ object ConsoleCodec {
     private const val MAX_LINE = 2 * 1024 * 1024
     const val MAX_CHUNK = 4096
     const val BULK = 65536
-    private val bulkOut = setOf("FWRITE", "FPAGE", "AREPLY", "NETRX", "UDPRX", "TEXT", "SUBMIT", "TABIN")
+    private val bulkOut = setOf("FWRITE", "FZWRITE", "FPAGE", "AREPLY", "NETRX", "UDPRX", "TEXT", "SUBMIT", "TABIN")
     private val bulkIn = setOf("FOK", "ACALL", "NETTX", "UDPTX", "WINDOWS")
     private val packetType = Regex("[A-Z]{1,12}")
 
@@ -27,7 +27,7 @@ object ConsoleCodec {
     // Queued bulk packets carry their original bytes. Only a legacy peer
     // pays for encoding them, on the writer thread and never on the UI.
     internal fun chunk(type: String, id: Int, data: ByteArray, count: Int = data.size): ByteArray {
-        require(type == "FWRITE" || type == "NETRX" || type == "UDPRX")
+        require(type == "FWRITE" || type == "FZWRITE" || type == "NETRX" || type == "UDPRX")
         require(count in 0..minOf(data.size, BULK + 28))
         val prefix = "CH2 $type ${count + 4}\n".toByteArray()
         return ByteBuffer.allocate(prefix.size + count + 4)

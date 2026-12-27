@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withClip
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -32,10 +34,9 @@ internal class DesktopFrame private constructor(
         canvas.drawBitmap(base, 0f, 0f, paint)
         for (tile in tiles) {
             if (tile == null) continue
-            val save = canvas.save()
-            canvas.clipRect(tile.clip)
-            canvas.drawBitmap(tile.pixels, tile.x.toFloat(), tile.y.toFloat(), paint)
-            canvas.restoreToCount(save)
+            canvas.withClip(tile.clip) {
+                drawBitmap(tile.pixels, tile.x.toFloat(), tile.y.toFloat(), paint)
+            }
         }
     }
 
@@ -78,7 +79,7 @@ internal class DesktopFrame private constructor(
 
     companion object {
         private val revisions = AtomicLong()
-        private fun bitmap(w: Int, h: Int) = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        private fun bitmap(w: Int, h: Int) = createBitmap(w, h)
             .apply { density = Bitmap.DENSITY_NONE }
 
         fun full(image: Bitmap, started: Long = System.nanoTime()): DesktopFrame {

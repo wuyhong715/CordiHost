@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import zlib
 
 from files import exchange
 
@@ -80,6 +81,32 @@ class TransferTest(unittest.TestCase):
         self.send('FWRITE', b'12345')
         self.send('FSAVE', bytes(32), error=True)
         self.assertFalse(list(self.path.iterdir()))
+
+    def test_independent_compressed_blocks_and_raw_writes_share_one_digest(self):
+        blocks = [bytes(range(256)) * 256, b'raw', bytes([15, 16]) * 2048]
+        self.send('FPUT', b'code.txt')
+        for index, block in enumerate(blocks):
+            if index == 1:
+                self.send('FWRITE', block)
+            else:
+                self.send('FZWRITE', len(block).to_bytes(4, 'big') + zlib.compress(block, 1))
+        self.send('FSAVE', hashlib.sha256(b''.join(blocks)).digest())
+        self.assertEqual((self.path / 'code.txt').read_bytes(), b''.join(blocks))
+
+    def test_bad_compressed_block_aborts_the_entire_transaction(self):
+        body = b'z' * exchange.CHUNK
+        good = zlib.compress(body)
+        length = len(body).to_bytes(4, 'big')
+        for bad in (b'', length, length + good[:-1], length + good + b'!', length + good * 2,
+                    length + good[:-1] + bytes([good[-1] ^ 1]), length + zlib.compress(body * 10),
+                    length + zlib.compress(body[:-1]), (4095).to_bytes(4, 'big') + good,
+                    (exchange.CHUNK + 1).to_bytes(4, 'big') + good, bytes([255]) * 8,
+                    (4096).to_bytes(4, 'big') + os.urandom(4096)):
+            self.send('FPUT', b'pending')
+            self.send('FWRITE', b'partial')
+            self.send('FZWRITE', bad, error=True)
+            self.assertFalse(list(self.path.iterdir()))
+            self.send('FSAVE', error=True)
 
     def test_stream_over_32_mib_and_verify_digest(self):
         block = bytes(range(256)) * 256

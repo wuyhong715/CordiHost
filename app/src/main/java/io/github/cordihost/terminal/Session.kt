@@ -121,7 +121,7 @@ abstract class LinuxSession : Session(true) {
                     send(ConsoleCodec.guest("WIRE", option.toByteArray()))
                 }
                 if (files == null && ("share-v1" in caps || "share-v2" in caps)) {
-                    files = GuestFiles("share-v2" in caps, ::send, ::enqueue)
+                    files = GuestFiles("share-v2" in caps, ::send, ::enqueue, "upload-zlib-v1" in caps)
                 }
                 consume(packet)
             }

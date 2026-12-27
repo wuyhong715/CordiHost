@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.edit
+import androidx.core.graphics.withTranslation
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -212,13 +213,11 @@ internal fun DesktopPanel(
                         Canvas(Modifier.fillMaxSize().alpha(.58f)) {
                             val scale = minOf(size.width / current.width, size.height / current.height)
                             drawIntoCanvas {
-                                val canvas = it.nativeCanvas
-                                val before = canvas.save()
-                                canvas.translate((size.width - current.width * scale) / 2,
-                                    (size.height - current.height * scale) / 2)
-                                canvas.scale(scale, scale)
-                                current.draw(canvas, null)
-                                canvas.restoreToCount(before)
+                                it.nativeCanvas.withTranslation((size.width - current.width * scale) / 2,
+                                    (size.height - current.height * scale) / 2) {
+                                    scale(scale, scale)
+                                    current.draw(this, null)
+                                }
                             }
                         }
                     }

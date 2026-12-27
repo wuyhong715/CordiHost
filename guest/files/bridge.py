@@ -54,7 +54,7 @@ def session(serial):
     agent = agents.Agent(emit)
     agent.start()
     caps = (b'share-v1 share-v2 public-v1 preview-v1 agent-v1 grow-v1 tabs-v1 surface-v1 '
-            b'document-v1 pointer-v2 windows-v2 wire-v2e watch-v1')
+            b'document-v1 pointer-v2 windows-v2 wire-v2e watch-v1 upload-zlib-v1')
     if console.frames is not None:
         caps += b' display-port-v1'
     emit(b'CAPS', caps)
@@ -89,7 +89,7 @@ def session(serial):
                     elif kind == b'AREPLY':
                         agent.answer(payload)
                     elif kind in (b'FLIST', b'FPAGE', b'FMKDIR', b'FREAD', b'FHASH',
-                                  b'FGET', b'FNEXT', b'FPUT', b'FWRITE', b'FSAVE', b'FCANCEL'):
+                                  b'FGET', b'FNEXT', b'FPUT', b'FWRITE', b'FZWRITE', b'FSAVE', b'FCANCEL'):
                         share.receive(kind, payload, emit)
                     elif kind == b'STOP':
                         return

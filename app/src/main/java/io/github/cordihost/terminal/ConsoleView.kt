@@ -106,15 +106,18 @@ class ConsoleView(
     internal suspend fun renderOutput() {
         page.collectLatest { current ->
             if (current == null) return@collectLatest
-            val binary = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
+            // Choose the supported API once for this document, outside the hot loop.
+            val post: (ByteArray) -> Unit = when {
+                WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER) ->
+                    { bytes -> current.reply.postMessage(bytes) }
+                WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ->
+                    { bytes -> current.reply.postMessage(Base64.getEncoder().encodeToString(bytes)) }
+                else -> return@collectLatest
+            }
             while (true) {
                 val bytes = current.output.next()
                 if (current !== page.value) return@collectLatest
-                if (binary) {
-                    current.reply.postMessage(bytes)
-                } else {
-                    current.reply.postMessage(Base64.getEncoder().encodeToString(bytes))
-                }
+                post(bytes)
             }
         }
     }

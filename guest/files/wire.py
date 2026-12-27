@@ -9,7 +9,7 @@ import time
 MAX_LINE = 128 * 1024
 MAX_RAW = 65536 + 32
 MAX_QUOTED = MAX_RAW * 4 // 3
-RAW_INPUT = frozenset((b'IN', b'TABIN', b'NETRX', b'UDPRX', b'AREPLY', b'FPAGE', b'FWRITE',
+RAW_INPUT = frozenset((b'IN', b'TABIN', b'NETRX', b'UDPRX', b'AREPLY', b'FPAGE', b'FWRITE', b'FZWRITE',
                        b'TEXT', b'SUBMIT', b'OPENFILE'))
 FRAMES = frozenset((b'JPEG', b'PATCH'))
 RAW_OUTPUT = FRAMES | {b'OUT', b'TABOUT', b'NETTX', b'UDPTX', b'FOK', b'ACALL', b'WINDOWS', b'CLIP'}

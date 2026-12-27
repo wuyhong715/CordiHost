@@ -1,5 +1,7 @@
 package io.github.cordihost
 
+import androidx.test.platform.app.InstrumentationRegistry
+import io.github.cordihost.terminal.GuestFiles
 import io.github.cordihost.terminal.WorkspaceFiles
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -16,11 +18,50 @@ internal fun checkConsoleBytes(files: WorkspaceFiles) = runBlocking(Dispatchers.
         if (it in 65536 until 131072) 15 else it.toByte()
     }
     val name = "console-bytes.bin"
-    files.put(name, sample.inputStream()) {}
+    require(files is GuestFiles)
+    val raw = files.upload(name, sample.inputStream(), compress = false) {}
+    assertEquals(0L, raw.compressedBlocks)
+    assertEquals(sample.size.toLong(), raw.payloadBytes)
     val output = ByteArrayOutputStream()
     files.get(files.find(name), output) {}
     assertArrayEquals(sample, output.toByteArray())
     android.util.Log.i("CordiCheck", "All 256 byte values and repeated control bytes crossed hvc0 intact")
+    compareUploads(files)
+}
+
+/** Time the write through FSAVE. Validate every read-back outside the timed
+ * interval. Alternate order and keep raw, compressed and random data separate. */
+private suspend fun compareUploads(files: GuestFiles) {
+    val assets = InstrumentationRegistry.getInstrumentation().targetContext.assets
+    val script = assets.open("terminal/xterm.js").use { it.readBytes() }
+    val noise = ByteArray(script.size).also { java.util.Random(1049L).nextBytes(it) }
+    val folder = ".upload-check"
+    files.mkdir(folder)
+    for ((label, sample) in listOf("xterm" to script, "random" to noise)) {
+        for ((i, auto) in listOf(false, true, true, false, false, true).withIndex()) {
+            val path = "$folder/$label-$i"
+            var written = 0L
+            val start = android.os.SystemClock.elapsedRealtimeNanos()
+            val stats = files.upload(path, sample.inputStream(), auto) {
+                assertTrue(it > written && it <= sample.size)
+                written = it
+            }
+            val us = (android.os.SystemClock.elapsedRealtimeNanos() - start) / 1000L
+            assertEquals(sample.size.toLong(), written)
+            if (auto && label == "xterm") {
+                assertTrue(stats.compressedBlocks > 0)
+                assertTrue(stats.payloadBytes < sample.size)
+            } else {
+                assertEquals(0L, stats.compressedBlocks)
+                assertEquals(sample.size.toLong(), stats.payloadBytes)
+            }
+            val output = ByteArrayOutputStream()
+            files.get(files.find(path), output, folder) {}
+            assertArrayEquals(sample, output.toByteArray())
+            android.util.Log.i("CordiCheck", "Upload sample=$label trial=$i auto=$auto bytes=$written " +
+                "payload=${stats.payloadBytes} compressed=${stats.compressedBlocks} putUs=$us")
+        }
+    }
 }
 
 /** Exercise both live backends with binary data, a multibyte name and a conflict. */

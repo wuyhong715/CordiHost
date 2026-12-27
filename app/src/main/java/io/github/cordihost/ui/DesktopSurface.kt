@@ -10,6 +10,7 @@ import android.view.MotionEvent
 import android.view.PointerIcon
 import android.view.View
 import android.view.ViewConfiguration
+import androidx.core.graphics.withTranslation
 import io.github.cordihost.host.DesktopFrame
 import io.github.cordihost.host.HostController
 import kotlin.math.abs
@@ -99,11 +100,10 @@ internal class DesktopSurface(context: Context, private val host: HostController
         val scale = viewport.scale
         val left = viewport.left
         val top = viewport.top
-        val save = canvas.save()
-        canvas.translate(left, top)
-        canvas.scale(scale, scale)
-        image.draw(canvas, paint)
-        canvas.restoreToCount(save)
+        canvas.withTranslation(left, top) {
+            scale(scale, scale)
+            image.draw(this, paint)
+        }
         host.performance.drawn(image.revision, image.decodeStarted)
         if (showCursor) {
             val x = left + cx * scale

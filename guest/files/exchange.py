@@ -7,11 +7,27 @@ import os
 import secrets
 import stat
 import unicodedata
+import zlib
 
 CHUNK = 64 * 1024
 PAGE = 64
 RESERVED = '.cordi-incoming-'
 DIR_FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY | os.O_CLOEXEC
+
+
+def expand_block(data):
+    """A single bounded zlib stream per request, with no trailing bytes."""
+    length = int.from_bytes(data[:4], 'big')
+    if not (4096 <= length <= CHUNK and 4 < len(data) <= length * 7 // 8):
+        raise ValueError('文件分块长度无效')
+    codec = zlib.decompressobj()
+    try:
+        block = codec.decompress(memoryview(data)[4:], length + 1)
+    except zlib.error:
+        raise ValueError('文件分块损坏') from None
+    if len(block) != length or not codec.eof or codec.unused_data or codec.unconsumed_tail:
+        raise ValueError('文件分块不完整或超长')
+    return block
 
 
 def valid(name):
@@ -160,7 +176,9 @@ class Share:
             digest = self.digest.digest()
             self.close()
             return digest
-        elif kind == b'FWRITE' and self.temporary and 0 < len(data) <= CHUNK:
+        elif kind in (b'FWRITE', b'FZWRITE') and self.temporary and 0 < len(data) <= CHUNK:
+            if kind == b'FZWRITE':
+                data = expand_block(data)
             self.digest.update(data)
             view = memoryview(data)
             while view:

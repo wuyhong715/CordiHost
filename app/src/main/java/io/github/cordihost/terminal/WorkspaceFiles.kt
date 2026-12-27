@@ -211,7 +211,7 @@ internal class LocalFiles(home: File) : WorkspaceFiles {
 
 internal class GuestFiles(
     override val modern: Boolean, private val send: (ByteArray) -> Boolean,
-    private val enqueue: suspend (ByteArray) -> Boolean
+    private val enqueue: suspend (ByteArray) -> Boolean, private val zlib: Boolean = false
 ) : WorkspaceFiles {
     private class Request(val id: Int, val result: CompletableDeferred<Packet> = CompletableDeferred())
     private val pending = ConcurrentHashMap<Int, Request>()
@@ -230,10 +230,13 @@ internal class GuestFiles(
         pending.clear()
     }
 
-    private suspend fun request(kind: String, data: ByteArray = byteArrayOf(), count: Int = data.size): Request {
+    private suspend fun request(kind: String, data: ByteArray = byteArrayOf()) = request { id ->
+        ConsoleCodec.guest(kind, ByteBuffer.allocate(4 + data.size).putInt(id).put(data).array())
+    }
+
+    private suspend fun request(build: (Int) -> ByteArray): Request {
         val request = Request(++counter)
-        val message = if (kind == "FWRITE") ConsoleCodec.chunk(kind, request.id, data, count)
-        else ConsoleCodec.guest(kind, ByteBuffer.allocate(4 + data.size).putInt(request.id).put(data).array())
+        val message = build(request.id)
         pending[request.id] = request
         check(!closed.get() && enqueue(message)) { "终端繁忙或虚拟机已断开" }
         return request
@@ -288,7 +291,22 @@ internal class GuestFiles(
         Unit
     }
 
-    override suspend fun put(name: String, input: InputStream, progress: (Long) -> Unit) = transaction {
+    override suspend fun put(name: String, input: InputStream, progress: (Long) -> Unit) {
+        upload(name, input, true, progress)
+    }
+
+    internal suspend fun upload(
+        name: String, input: InputStream, compress: Boolean, progress: (Long) -> Unit
+    ): UploadStats = transaction {
+        UploadBlocks(modern && zlib && compress).use { blocks ->
+            writeFile(name, input, blocks, progress)
+            blocks.stats()
+        }
+    }
+
+    private suspend fun writeFile(
+        name: String, input: InputStream, blocks: UploadBlocks, progress: (Long) -> Unit
+    ) {
         SharedFile.path(name)
         ask("FPUT", name.toByteArray())
         val digest = MessageDigest.getInstance("SHA-256")
@@ -307,7 +325,7 @@ internal class GuestFiles(
                 check(n > 0)
                 if (!modern) check(completed + n <= SharedFile.LEGACY_LIMIT) { "旧版来宾限制为 32 MiB" }
                 digest.update(block, 0, n)
-                outstanding.addLast(request("FWRITE", block, n) to n)
+                outstanding.addLast(request { blocks.packet(it, block, n) } to n)
             }
             if (outstanding.isNotEmpty()) {
                 val (ack, n) = outstanding.removeFirst()
@@ -318,7 +336,6 @@ internal class GuestFiles(
         }
         currentCoroutineContext().ensureActive()
         ask("FSAVE", if (modern) digest.digest() else byteArrayOf())
-        Unit
     }
 
     override suspend fun get(file: SharedFile, output: OutputStream, folder: String, progress: (Long) -> Unit) = transaction {
