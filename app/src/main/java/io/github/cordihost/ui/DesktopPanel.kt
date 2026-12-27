@@ -290,7 +290,7 @@ internal fun DesktopPanel(
 }
 
 @Composable
-private fun ImmersiveBars(enabled: Boolean) {
+internal fun ImmersiveBars(enabled: Boolean) {
     val activity = LocalActivity.current ?: return
     DisposableEffect(activity, enabled) {
         val window = activity.window

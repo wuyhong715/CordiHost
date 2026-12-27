@@ -30,7 +30,9 @@ import io.github.cordihost.agent.FolderState
 import io.github.cordihost.host.*
 
 @Composable
-internal fun AgentScreen(host: HostController, state: HostState, back: () -> Unit) {
+internal fun AgentScreen(
+    host: HostController, state: HostState, back: () -> Unit, openWeb: (PreviewPort) -> Unit
+) {
     val folders by host.agent.folders.state.collectAsStateWithLifecycle()
     val activity by host.agent.activity.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -50,7 +52,7 @@ internal fun AgentScreen(host: HostController, state: HostState, back: () -> Uni
             runCatching { picker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(flags)) }.onFailure {
                 Toast.makeText(context, "无法启动系统目录选择器", Toast.LENGTH_SHORT).show()
             }
-        }, host::revokeFolder, host.agent::cancel, host::addPreview, host::removePreview
+        }, host::revokeFolder, host.agent::cancel, host::addPreview, host::removePreview, openWeb
     )
 }
 
@@ -59,7 +61,7 @@ internal fun AgentContent(
     state: HostState, folders: FolderState, activity: AgentActivity?,
     back: () -> Unit, enable: (Boolean) -> Unit, choose: (Boolean) -> Unit,
     revoke: (FolderGrant) -> Unit, cancel: () -> Unit,
-    addPort: (Int, Int) -> Unit, removePort: (Int) -> Unit
+    addPort: (Int, Int) -> Unit, removePort: (Int) -> Unit, openWeb: (PreviewPort) -> Unit
 ) {
     var writable by rememberSaveable { mutableStateOf(false) }
     var remove by rememberSaveable { mutableStateOf<String?>(null) }
@@ -125,7 +127,7 @@ internal fun AgentContent(
                 }
                 folders.notice?.let { Hint(it) }
             }
-            if (state.activeGuest) PreviewSection(state, addPort, removePort)
+            if (state.activeGuest) PreviewSection(state, addPort, removePort, openWeb)
             val alias = folders.grants.firstOrNull()?.alias ?: "d1"
             Section("在终端中使用") {
                 Hint("用 cordi help 查看全部命令。在手机目录与工作区之间复制时，工作区路径相对于 ~/Share。")

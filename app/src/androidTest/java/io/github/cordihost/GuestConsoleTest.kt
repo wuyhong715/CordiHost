@@ -292,6 +292,7 @@ class GuestConsoleTest {
             val after = checkNotNull(host.networkUsage())
             assertEquals(before.sent, after.sent)
             assertEquals(before.received, after.received)
+            verifyInAppWebUi()
             verifyBrowser()
         } finally {
             compose.onNodeWithContentDescription("关闭映射 18765").performClick()
@@ -299,6 +300,29 @@ class GuestConsoleTest {
         }
         assertTrue(host.state.value.previews.isEmpty())
         assertTrue(runCatching { Socket("127.0.0.1", 18765).close() }.isFailure)
+    }
+
+    private fun verifyInAppWebUi() {
+        compose.onNodeWithContentDescription("全屏打开端口 18765").performClick()
+        val root = compose.activity.window.decorView
+        val rendered = AtomicReference("false")
+        compose.waitUntil(30000) {
+            compose.runOnUiThread {
+                webView(root)?.evaluateJavascript(
+                    "document.body.innerText.includes('Hello from Debian') && " +
+                        "document.body.innerText.includes('aarch64')",
+                    rendered::set
+                )
+            }
+            rendered.get() == "true"
+        }
+        compose.onNodeWithContentDescription("本地 Web UI").assertIsDisplayed()
+        captureRenderedScreen("web-ui.png")
+        compose.onNodeWithContentDescription("显示 Web UI 工具栏").performClick()
+        compose.onNodeWithContentDescription("刷新 Web UI").performClick()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("http://127.0.0.1:18765/").assertIsDisplayed()
+        android.util.Log.i("CordiCheck", "Verified in-app full-screen WebView on the mapped guest port")
     }
 
     private fun verifyPreviewTransfers() = runBlocking(Dispatchers.IO) {

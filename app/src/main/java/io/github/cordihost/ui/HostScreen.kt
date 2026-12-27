@@ -36,7 +36,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.cordihost.host.*
 
-private enum class Page { HOME, DETAILS, TERMINAL, DESKTOP, AGENT }
+private enum class Page { HOME, DETAILS, TERMINAL, DESKTOP, AGENT, WEB_UI }
 private enum class Confirmation { STOP, FORCE, WIPE, ROOT }
 
 @Composable
@@ -47,6 +47,8 @@ internal fun CordiHost(host: HostController, share: IncomingShare? = null, consu
     var openRun by rememberSaveable { mutableLongStateOf(-1L) }
     var startDesktop by rememberSaveable { mutableStateOf(false) }
     var appToOpen by rememberSaveable { mutableStateOf<String?>(null) }
+    var webRule by remember { mutableStateOf<PreviewPort?>(null) }
+    var webReturn by rememberSaveable { mutableStateOf(Page.HOME) }
     val launch = { desktop: Boolean, app: String? ->
         appToOpen = app
         if (state.phase == Phase.ACTIVE) {
@@ -59,11 +61,17 @@ internal fun CordiHost(host: HostController, share: IncomingShare? = null, consu
     val stop = { confirmation = if (state.ableToForceStop) Confirmation.FORCE else Confirmation.STOP }
     var agentReturn by rememberSaveable { mutableStateOf(Page.HOME) }
     val agent = { agentReturn = page; page = Page.AGENT }
+    val openWeb = { rule: PreviewPort ->
+        webRule = rule
+        webReturn = page
+        page = Page.WEB_UI
+    }
     val back = {
         if (page == Page.DESKTOP) appToOpen = null
         page = when (page) {
             Page.DESKTOP -> Page.TERMINAL
             Page.AGENT -> agentReturn
+            Page.WEB_UI -> webReturn
             else -> Page.HOME
         }
     }
@@ -79,6 +87,7 @@ internal fun CordiHost(host: HostController, share: IncomingShare? = null, consu
             appToOpen = null
         }
         if (!state.activeGuest && page == Page.DESKTOP) page = if (state.busy) Page.TERMINAL else Page.HOME
+        if (page == Page.WEB_UI && (webRule == null || state.previews.none { it == webRule })) page = webReturn
         if (!state.busy && state.runId == 0L && page == Page.TERMINAL) page = Page.HOME
     }
 
@@ -93,11 +102,12 @@ internal fun CordiHost(host: HostController, share: IncomingShare? = null, consu
                     { confirmation = Confirmation.ROOT }, agent
                 )
                 Page.DETAILS -> Details(
-                    state, host, back, { confirmation = Confirmation.WIPE }, { confirmation = Confirmation.ROOT }
+                    state, host, back, { confirmation = Confirmation.WIPE }, { confirmation = Confirmation.ROOT }, openWeb
                 )
                 Page.TERMINAL -> TerminalPanel(state, host, back, { page = Page.DESKTOP }, stop, agent)
-                Page.AGENT -> AgentScreen(host, state, back)
+                Page.AGENT -> AgentScreen(host, state, back, openWeb)
                 Page.DESKTOP -> DesktopPanel(state, host, back, agent, appToOpen) { appToOpen = null }
+                Page.WEB_UI -> webRule?.let { LocalWebUiPanel(it, state, back) }
             }
         }
         if (confirmation == null) RequestDialogs(state, host, share, consumed) {
@@ -454,7 +464,8 @@ private fun CapabilityRow(glyph: Glyph, label: String, text: String, ready: Bool
 
 @Composable
 private fun Details(
-    state: HostState, host: HostController, back: () -> Unit, wipe: () -> Unit, allowRoot: () -> Unit
+    state: HostState, host: HostController, back: () -> Unit, wipe: () -> Unit, allowRoot: () -> Unit,
+    openWeb: (PreviewPort) -> Unit
 ) {
     val context = LocalContext.current
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -472,7 +483,7 @@ private fun Details(
                 GraphicsControls(host, state)
                 if (state.activeGuest) PerformancePanel(host)
             }
-            PreviewSection(state, host::addPreview, host::removePreview)
+            PreviewSection(state, host::addPreview, host::removePreview, openWeb = openWeb)
             Prerequisites(state, host, allowRoot)
             Section("锁屏运行") {
                 PowerControls(host, state)

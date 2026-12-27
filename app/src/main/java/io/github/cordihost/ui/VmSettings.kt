@@ -176,14 +176,17 @@ private fun ResourceMenu(
 }
 
 @Composable
-internal fun PreviewSection(state: HostState, addPort: (Int, Int) -> Unit, removePort: (Int) -> Unit) {
+internal fun PreviewSection(
+    state: HostState, addPort: (Int, Int) -> Unit, removePort: (Int) -> Unit,
+    openWeb: (PreviewPort) -> Unit = {}
+) {
     val context = LocalContext.current
     var guest by rememberSaveable(state.runId) { mutableStateOf("8000") }
     var phone by rememberSaveable(state.runId) { mutableStateOf("") }
     val remote = guest.toIntOrNull() ?: 0
     val local = if (phone.isEmpty()) remote else phone.toIntOrNull() ?: 0
-    Section("手机浏览器预览") {
-        Hint("仅在手机本机监听，其他手机应用也能访问。关闭映射或结束会话即可断开。")
+    Section("本地 Web UI") {
+        Hint("端口只监听手机回环地址。全屏 WebView 由 Android 合成，绕过 Debian X11 桌面渲染并使用手机图形管线。")
         if (!state.previewAvailable) {
             Hint(if (state.activeGuest) "当前来宾镜像不支持端口映射。" else "启动 Debian 后可在这里映射本地服务。")
             return@Section
@@ -199,6 +202,7 @@ internal fun PreviewSection(state: HostState, addPort: (Int, Int) -> Unit, remov
                         context.startActivity(Intent(Intent.ACTION_VIEW, rule.url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
                     }.onFailure { Toast.makeText(context, "请在浏览器中打开该地址", Toast.LENGTH_SHORT).show() }
                 })
+                IconAction(Glyph.Maximize, "全屏打开端口 " + rule.phone, { openWeb(rule) }, tint = Mint)
                 IconAction(Glyph.Stop, "关闭映射 " + rule.phone, { removePort(rule.phone) }, tint = Alert)
             }
         }
