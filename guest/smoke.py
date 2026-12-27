@@ -292,6 +292,16 @@ def verify_workstation():
 try:
     caps = receive(b'CAPS', 240).split()
     print('Guest capabilities', caps, flush=True)
+    send(b'IN', b"printf 'GPU-STATE driver=%s card=%s render=%s\\n' "
+                 b"\"$(readlink -f /sys/class/drm/card0/device/driver 2>/dev/null || echo missing)\" "
+                 b"\"$(test -c /dev/dri/card0 && echo present || echo missing)\" "
+                 b"\"$(ls /dev/dri/renderD* 2>/dev/null | tr '\\n' ',' || echo missing)\"\r")
+    gpu_state = bytearray()
+    for _ in range(20):
+        gpu_state.extend(receive(b'OUT', 20))
+        if b'GPU-STATE ' in gpu_state:
+            break
+    print(gpu_state.decode(errors='replace')[-512:], flush=True)
     assert {b'share-v2', b'public-v1', b'preview-v1', b'agent-v1', b'grow-v1',
             b'tabs-v1', b'surface-v1', b'document-v1', b'pointer-v2', b'windows-v2',
             b'virtio-gpu-v1'}.issubset(caps)
