@@ -65,6 +65,27 @@ class SoftwareCommandTest {
         assertEquals("stdio,id=console,signal=off", args.values("-chardev").single())
     }
 
+    @Test fun optionalOutputPortsHaveDifferentFixedTypesAndPrivateSocketPaths() {
+        val frames = File("/private/qemu/a")
+        val replies = File("/private/qemu/b")
+        fun ports(display: File?, files: File?) = softwareCommand(
+            File("/apk/lib"), File("/private/vm"), File("/cache/firmware"), params, software, display, files
+        )
+        val both = ports(frames, replies)
+        assertEquals(listOf("stdio,id=console,signal=off",
+            "socket,id=frames,path=$frames,server=on,wait=off",
+            "socket,id=replies,path=$replies,server=on,wait=off"), both.values("-chardev"))
+        assertEquals(listOf("virtserialport,chardev=frames,name=io.github.cordihost.frames",
+            "virtserialport,chardev=replies,name=io.github.cordihost.replies"), both.values("-device").takeLast(2))
+        assertEquals(both.dropLast(4), ports(frames, null))
+        assertEquals(command() + both.takeLast(4), ports(null, replies))
+        assertThrows(IllegalArgumentException::class.java) { ports(frames, frames) }
+        for (bad in listOf("relative", "/qemu,server=off", "/" + "界".repeat(36))) {
+            assertThrows(IllegalArgumentException::class.java) { ports(File(bad), replies) }
+            assertThrows(IllegalArgumentException::class.java) { ports(frames, File(bad)) }
+        }
+    }
+
     @Test fun onlyInternetEnablesGuestRoutingAndNoModeExposesHostServices() {
         for (mode in NetworkMode.entries) {
             val args = command(software.copy(networkMode = mode))

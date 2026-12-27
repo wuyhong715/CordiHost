@@ -1,7 +1,9 @@
 package io.github.cordihost
 
 import io.github.cordihost.terminal.*
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.util.Random
 import java.util.zip.InflaterInputStream
 import kotlinx.coroutines.runBlocking
@@ -70,6 +72,50 @@ class UploadBlocksTest {
             val expected = if (modern && zlib) "FZWRITE" else "FWRITE"
             assertTrue(kinds.size >= 3 && kinds.drop(1).dropLast(1).all { it == expected })
             files.close()
+        }
+    }
+
+    @Test fun softwareConsoleUsesSmallReadsAndKeepsTheFileDigestUntilAPortIsAvailable() = runBlocking {
+        for ((software, dedicated) in listOf(false to false, true to false, true to true)) {
+            val bulk = !software || dedicated
+            val size = if (bulk) 65536 else 4092
+            for (length in listOf(0, 1, size, size * 4 + 1)) {
+                val source = ByteArray(length) { it.toByte() }
+                val sent = mutableListOf<String>()
+                var offset = 0
+                var corrupt = false
+                lateinit var files: GuestFiles
+                files = GuestFiles(true, { true }, { message ->
+                    val line = message.decodeToString().trim().split(' ')
+                    val id = java.util.Base64.getDecoder().decode(line[2]).copyOf(4)
+                    val kind = line[1]
+                    sent.add(kind)
+                    val reply = when (kind) {
+                        "FGET" -> byteArrayOf()
+                        "FREAD", "FNEXT" -> {
+                            assertEquals(if (bulk) "FREAD" else "FNEXT", kind)
+                            val end = minOf(source.size, offset + size)
+                            source.copyOfRange(offset, end).also { offset = end }
+                        }
+                        "FHASH" -> if (corrupt) ByteArray(32) else MessageDigest.getInstance("SHA-256").digest(source)
+                        else -> error(kind)
+                    }
+                    files.receive(Packet("FOK", id + reply), dedicated)
+                    true
+                }, smallConsoleReads = software)
+                files.dedicatedReplies = dedicated
+                val copy = ByteArrayOutputStream()
+                val file = SharedFile("data.bin", length.toLong())
+                files.get(file, copy) {}
+                assertEquals(2 + (length + size - 1) / size, sent.size)
+                assertEquals("FHASH", sent.last())
+                assertEquals(if (dedicated) length.toLong() else 0L, files.dedicatedReadBytes)
+                assertArrayEquals(source, copy.toByteArray())
+                corrupt = true
+                offset = 0
+                assertEquals("传输校验失败", runCatching { files.get(file, copy) {} }.exceptionOrNull()?.message)
+                files.close()
+            }
         }
     }
 }

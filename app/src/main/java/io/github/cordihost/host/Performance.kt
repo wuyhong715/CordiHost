@@ -10,6 +10,7 @@ internal data class SessionStats(
     val desktopMs: Long?,
     val binary: Boolean,
     val separateDisplay: Boolean,
+    val separateFiles: Boolean,
     val requests: Long,
     val unchanged: Long,
     val frames: Long,
@@ -60,6 +61,7 @@ internal class Performance(private val now: () -> Long = { System.nanoTime() }) 
     private var lastInput: Long? = null
     private var binary = false
     private var separate = false
+    private var separateFiles = false
     private var requests = 0L
     private var unchanged = 0L
     private var frames = 0L
@@ -84,9 +86,10 @@ internal class Performance(private val now: () -> Long = { System.nanoTime() }) 
 
     @Synchronized fun booting() { if (boot == null) boot = now() }
     @Synchronized fun ready() { if (ready == null) ready = now() }
-    @Synchronized fun wire(dedicated: Boolean) {
+    @Synchronized fun wire(dedicated: Boolean, files: Boolean = false) {
         binary = true
         separate = dedicated
+        separateFiles = files
     }
 
     @Synchronized fun requested() {
@@ -150,7 +153,7 @@ internal class Performance(private val now: () -> Long = { System.nanoTime() }) 
         return SessionStats(
             boot?.let { ms(it - start) }, ready?.let { ms(it - (boot ?: start)) },
             if (requested != null) firstDraw?.let { ms(it - requested) } else null,
-            binary, separate, requests, unchanged, frames, displayed, draws.countAfter(now() - 1_000_000_000L),
+            binary, separate, separateFiles, requests, unchanged, frames, displayed, draws.countAfter(now() - 1_000_000_000L),
             patches, imageBytes, copied, equivalent, decodeUs.percentile(50), decodeUs.percentile(95),
             inputs.size, inputs.percentile(50), inputs.percentile(95),
             TextureStats(path.value, swaps, rebuilds, clippedSwaps, uploads, textureBytes, fullBytes,

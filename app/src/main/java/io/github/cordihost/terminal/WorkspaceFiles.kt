@@ -211,17 +211,25 @@ internal class LocalFiles(home: File) : WorkspaceFiles {
 
 internal class GuestFiles(
     override val modern: Boolean, private val send: (ByteArray) -> Boolean,
-    private val enqueue: suspend (ByteArray) -> Boolean, private val zlib: Boolean = false
+    private val enqueue: suspend (ByteArray) -> Boolean, private val zlib: Boolean = false,
+    private val smallConsoleReads: Boolean = false
 ) : WorkspaceFiles {
-    private class Request(val id: Int, val result: CompletableDeferred<Packet> = CompletableDeferred())
+    private class Request(val id: Int, val kind: String, val result: CompletableDeferred<Packet> = CompletableDeferred())
     private val pending = ConcurrentHashMap<Int, Request>()
     private val closed = AtomicBoolean()
     private val sequential = Mutex()
     private var counter = 0
+    @Volatile var dedicatedReplies = false
+    @Volatile var dedicatedReadBytes = 0L
+        private set
 
-    fun receive(packet: Packet) {
+    fun receive(packet: Packet, dedicated: Boolean = false) {
         if (packet.body.size !in 4..(ConsoleCodec.BULK + 4)) return
-        pending[ByteBuffer.wrap(packet.body).int]?.result?.complete(packet)
+        val request = pending[ByteBuffer.wrap(packet.body).int] ?: return
+        if (request.result.complete(packet) && dedicated && (request.kind == "FREAD" || request.kind == "FNEXT")) {
+            // One port reader owns this count. Exclude ids, metadata and upload acknowledgements.
+            dedicatedReadBytes += packet.body.size - 4
+        }
     }
 
     fun close() {
@@ -230,12 +238,12 @@ internal class GuestFiles(
         pending.clear()
     }
 
-    private suspend fun request(kind: String, data: ByteArray = byteArrayOf()) = request { id ->
+    private suspend fun request(kind: String, data: ByteArray = byteArrayOf()) = request(kind) { id ->
         ConsoleCodec.guest(kind, ByteBuffer.allocate(4 + data.size).putInt(id).put(data).array())
     }
 
-    private suspend fun request(build: (Int) -> ByteArray): Request {
-        val request = Request(++counter)
+    private suspend fun request(kind: String, build: (Int) -> ByteArray): Request {
+        val request = Request(++counter, kind)
         val message = build(request.id)
         pending[request.id] = request
         check(!closed.get() && enqueue(message)) { "终端繁忙或虚拟机已断开" }
@@ -243,7 +251,7 @@ internal class GuestFiles(
     }
 
     private suspend fun reply(request: Request): ByteArray {
-        val reply = withTimeoutOrNull(60000) { request.result.await() } ?: error("来宾文件传输超时")
+        val reply = withTimeoutOrNull(60000) { request.result.await() } ?: error("来宾文件传输超时（${request.kind}）")
         pending.remove(request.id)
         if (reply.type == "FERR") error(reply.body.decodeToString(4).take(120))
         return reply.body
@@ -325,7 +333,7 @@ internal class GuestFiles(
                 check(n > 0)
                 if (!modern) check(completed + n <= SharedFile.LEGACY_LIMIT) { "旧版来宾限制为 32 MiB" }
                 digest.update(block, 0, n)
-                outstanding.addLast(request { blocks.packet(it, block, n) } to n)
+                outstanding.addLast(request("FWRITE") { blocks.packet(it, block, n) } to n)
             }
             if (outstanding.isNotEmpty()) {
                 val (ack, n) = outstanding.removeFirst()
@@ -344,16 +352,19 @@ internal class GuestFiles(
         var count = 0L
         val digest = MessageDigest.getInstance("SHA-256")
         val outstanding = ArrayDeque<Request>()
+        // Old QEMU disks share non-blocking virtconsole output with the
+        // terminal. Bound bursts there. Keep the modern end-to-end digest.
+        val bulk = modern && (!smallConsoleReads || dedicatedReplies)
+        val chunk = if (bulk) ConsoleCodec.BULK else ConsoleCodec.MAX_CHUNK - 4
+        val window = if (bulk) 4 else if (modern) 2 else 1
         while (count < file.bytes) {
             currentCoroutineContext().ensureActive()
-            if (modern) {
-                while (outstanding.size < 4 && file.bytes - count > outstanding.size.toLong() * ConsoleCodec.BULK) {
-                    outstanding.addLast(request("FREAD"))
-                }
-            } else outstanding.addLast(request("FNEXT"))
+            while (outstanding.size < window && file.bytes - count > outstanding.size.toLong() * chunk) {
+                outstanding.addLast(request(if (bulk) "FREAD" else "FNEXT"))
+            }
             val block = reply(outstanding.removeFirst())
             val length = block.size - 4
-            check(length > 0 && length <= file.bytes - count) { "文件已更改，请刷新" }
+            check(length in 1..chunk && length <= file.bytes - count) { "文件已更改，请刷新" }
             count += length
             digest.update(block, 4, length)
             output.write(block, 4, length)

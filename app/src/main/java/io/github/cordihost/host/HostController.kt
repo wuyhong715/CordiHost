@@ -25,6 +25,7 @@ import io.github.cordihost.terminal.SharedFile
 import io.github.cordihost.terminal.SoftwareSession
 import io.github.cordihost.terminal.TerminalHistory
 import io.github.cordihost.terminal.TerminalTabs
+import io.github.cordihost.terminal.WireMode
 import io.github.cordihost.terminal.WorkspaceFiles
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -537,7 +538,7 @@ class HostController(
                             else it.copy(progress = "部署 Debian  ·  $percent%", installPercent = percent)
                         }
                     }
-                    "WIREOK" -> if (target.guest) meter.wire(packet.text() == "v2 display")
+                    "WIREOK" -> if (target.guest) WireMode.parse(packet.text())?.let { meter.wire(it.display, it.files) }
                     "BOOT" -> if (!opened) current.update {
                         meter.booting()
                         if (it.phase == Phase.STOPPING) it else it.copy(

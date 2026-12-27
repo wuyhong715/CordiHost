@@ -11,6 +11,7 @@ import io.github.cordihost.host.ProcessErrors
 import io.github.cordihost.host.RuntimePolicy
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.FutureTask
@@ -18,18 +19,24 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
+private fun validSocket(file: File) =
+    file.isAbsolute && file.path.toByteArray().size <= 107 && ',' !in file.path && '\u0000' !in file.path
+
 /** Fixed hardware and transport. Only the console relay provides networking.
  * The VM has no host filesystem share, network listener, monitor or KVM access. */
 internal fun softwareCommand(
-    native: File, root: File, firmware: File, params: String, state: HostState, frames: File? = null
+    native: File, root: File, firmware: File, params: String, state: HostState,
+    frames: File? = null, replies: File? = null
 ): List<String> {
     require(state.software && state.memory in RuntimePolicy.memoryChoices)
     require(state.processorCount in 1..4 && ',' !in root.path && "console=hvc0" in params)
-    val display = if (frames == null) emptyList() else {
+    require(frames == null || frames != replies)
+    fun port(id: String, path: File?): List<String> {
+        if (path == null) return emptyList()
         // No TCP port, host directory mount, or access by another app.
-        require(frames.isAbsolute && frames.path.toByteArray().size <= 107 && ',' !in frames.path)
-        listOf("-chardev", "socket,id=frames,path=${frames.path},server=on,wait=off",
-            "-device", "virtserialport,chardev=frames,name=io.github.cordihost.frames")
+        require(validSocket(path))
+        return listOf("-chardev", "socket,id=$id,path=${path.path},server=on,wait=off",
+            "-device", "virtserialport,chardev=$id,name=io.github.cordihost.$id")
     }
     return listOf(
         File(native, "libcordiqemu.so").path, "-no-user-config", "-L", firmware.path,
@@ -42,33 +49,28 @@ internal fun softwareCommand(
         "-drive", "file=" + File(root, "root.img").path + ",if=none,format=raw,id=root",
         "-device", "virtio-blk-pci,drive=root", "-device", "virtio-serial-pci",
         "-chardev", "stdio,id=console,signal=off", "-device", "virtconsole,chardev=console"
-    ) + display
+    ) + port("frames", frames) + port("replies", replies)
 }
 
-/** Optional and explicit. Runs as a normal child of the app, without Shizuku. */
-internal class SoftwareSession(
-    private val context: Context, private val instance: String, private val state: HostState
-) : LinuxSession() {
-    private val stopped = AtomicBoolean()
-    @Volatile private var child: Process? = null
-    @Volatile private var displaySocket: LocalSocket? = null
-    private var socketPath: File? = null
-    private var displayReader: Thread? = null
+private class ReceivePort(directory: File, private val name: String) {
+    val path = File(directory, UUID.randomUUID().toString().replace("-", "")).takeIf(::validSocket)
+    private var socket: LocalSocket? = null
+    private var reader: Thread? = null
+    private var closed = false
 
-    override fun openDisplay(consume: (Packet) -> Unit): Boolean {
-        val path = socketPath ?: return false
+    @Synchronized fun open(read: (InputStream) -> Unit): Boolean {
+        if (closed || socket != null || path == null) return false
         val peer = LocalSocket()
         return try {
             peer.connect(LocalSocketAddress(path.path, LocalSocketAddress.Namespace.FILESYSTEM))
             check(peer.peerCredentials.uid == android.os.Process.myUid())
-            displaySocket = peer
-            check(!stopped.get())
-            displayReader = thread(name = "debian-display", isDaemon = true) {
+            socket = peer
+            reader = thread(name = "debian-$name", isDaemon = true) {
                 try {
-                    peer.use { ConsoleCodec.read(it.inputStream, framesOnly = true, consume = consume) }
+                    peer.use { read(it.inputStream) }
                 } catch (_: Exception) {
-                    // On a short frame the guest retries on hvc0. Never expose
-                    // partial pixels, nor accept control messages on this fd.
+                    // Never deliver an incomplete body. The guest can revoke
+                    // this port independently through WIREOK on hvc0.
                     runCatching { peer.close() }
                 }
             }
@@ -78,6 +80,32 @@ internal class SoftwareSession(
             false
         }
     }
+
+    @Synchronized fun close() {
+        closed = true
+        runCatching { socket?.shutdownInput() }
+        runCatching { socket?.close() }
+        reader?.join(1500)
+        path?.delete()
+    }
+}
+
+/** Optional and explicit. Runs as a normal child of the app, without Shizuku. */
+internal class SoftwareSession(
+    private val context: Context, private val instance: String, private val state: HostState
+) : LinuxSession() {
+    private val stopped = AtomicBoolean()
+    @Volatile private var child: Process? = null
+    private val temp = File(context.cacheDir, "qemu")
+    private val frames = ReceivePort(temp, "display")
+    private val replies = ReceivePort(temp, "replies")
+    override val smallConsoleReads = true
+
+    override fun openDisplay(consume: (Packet) -> Unit) = frames.open {
+        ConsoleCodec.read(it, framesOnly = true, consume = consume)
+    }
+
+    override fun openReplies(consume: (Packet) -> Unit) = replies.open { ConsoleCodec.readReplies(it, consume) }
 
     override val output: OutputStream
         get() = child?.outputStream ?: throw IOException("软件虚拟机尚未就绪")
@@ -92,13 +120,9 @@ internal class SoftwareSession(
         }
         if (stopped.get()) return
         val root = checkNotNull(config.parentFile)
-        val temp = File(context.cacheDir, "qemu").apply { mkdirs() }
         val firmware = File(temp, "firmware").apply { mkdirs() }
         val image = context.assets.open("guest/manifest.json").bufferedReader().use { GuestImage.parse(it.readText()) }
-        socketPath = File(temp, "frames-" + UUID.randomUUID().toString()).takeIf {
-            it.path.toByteArray().size <= 107 && ',' !in it.path
-        }
-        val builder = ProcessBuilder(softwareCommand(native, root, firmware, image.params, state, socketPath))
+        val builder = ProcessBuilder(softwareCommand(native, root, firmware, image.params, state, frames.path, replies.path))
             .directory(root)
         builder.environment().apply {
             clear()
@@ -125,7 +149,9 @@ internal class SoftwareSession(
         child = process
         if (stopped.get()) {
             process.destroyForcibly()
-            socketPath?.delete()
+            process.waitFor(2, TimeUnit.SECONDS)
+            frames.close()
+            replies.close()
             return
         }
         val errors = ProcessErrors(process.errorStream, "debian-stderr")
@@ -140,8 +166,8 @@ internal class SoftwareSession(
     override fun disconnect() {
         stopped.set(true)
         files?.close()
-        runCatching { displaySocket?.shutdownInput() }
-        runCatching { displaySocket?.close() }
+        frames.close()
+        replies.close()
         child?.let { process ->
             if (process.isAlive) process.destroy()
             if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
@@ -149,7 +175,5 @@ internal class SoftwareSession(
             runCatching { process.inputStream.close() }
             runCatching { process.errorStream.close() }
         }
-        displayReader?.join(1500)
-        socketPath?.delete()
     }
 }

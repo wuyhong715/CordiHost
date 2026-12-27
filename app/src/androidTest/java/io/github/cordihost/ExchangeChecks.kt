@@ -41,6 +41,7 @@ private suspend fun compareUploads(files: GuestFiles) {
         for ((i, auto) in listOf(false, true, true, false, false, true).withIndex()) {
             val path = "$folder/$label-$i"
             var written = 0L
+            android.util.Log.i("CordiCheck", "Start upload sample=$label trial=$i auto=$auto")
             val start = android.os.SystemClock.elapsedRealtimeNanos()
             val stats = files.upload(path, sample.inputStream(), auto) {
                 assertTrue(it > written && it <= sample.size)
@@ -56,6 +57,7 @@ private suspend fun compareUploads(files: GuestFiles) {
                 assertEquals(sample.size.toLong(), stats.payloadBytes)
             }
             val output = ByteArrayOutputStream()
+            android.util.Log.i("CordiCheck", "Read back sample=$label trial=$i")
             files.get(files.find(path), output, folder) {}
             assertArrayEquals(sample, output.toByteArray())
             android.util.Log.i("CordiCheck", "Upload sample=$label trial=$i auto=$auto bytes=$written " +
@@ -117,6 +119,8 @@ internal fun roundTrip(files: WorkspaceFiles) = runBlocking(Dispatchers.IO) {
     assertEquals(size, received)
     val saved = files.find(large)
     assertEquals(size, saved.bytes)
+    val bytesBefore = (files as? GuestFiles)?.dedicatedReadBytes ?: 0L
+    val dedicated = (files as? GuestFiles)?.dedicatedReplies == true
     var sent = 0L
     val downloadAt = android.os.SystemClock.elapsedRealtime()
     files.get(saved, target, folder) { sent = it }
@@ -124,5 +128,10 @@ internal fun roundTrip(files: WorkspaceFiles) = runBlocking(Dispatchers.IO) {
     android.util.Log.i("CordiCheck", "Transfer ${files.javaClass.simpleName} bytes=$size putMs=$uploadMs getMs=$downloadMs")
     assertEquals(size, sent)
     assertArrayEquals(sourceHash.digest(), targetHash.digest())
+    if (files is GuestFiles) {
+        val viaPort = files.dedicatedReadBytes - bytesBefore
+        assertEquals(if (dedicated) size else 0L, viaPort)
+        android.util.Log.i("CordiCheck", "SHA-256 matched for $sent bytes, dedicatedReadBytes=$viaPort")
+    }
     android.util.Log.i("CordiCheck", "Verified $sent bytes round trip through " + files.javaClass.simpleName)
 }

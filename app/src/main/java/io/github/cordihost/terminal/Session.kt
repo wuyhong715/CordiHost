@@ -105,28 +105,39 @@ abstract class Session(val guest: Boolean) : Closeable {
 
 abstract class LinuxSession : Session(true) {
     @Volatile private var binary = false
-    private var offered = false
+    private var offered: WireMode? = null
     protected open fun openDisplay(consume: (Packet) -> Unit): Boolean = false
+    protected open fun openReplies(consume: (Packet) -> Unit): Boolean = false
+    protected open val smallConsoleReads: Boolean = false
     final override fun encode(data: ByteArray) = if (binary) ConsoleCodec.hvc(data) else ConsoleCodec.legacy(data)
 
-    internal final override var files: GuestFiles? = null
+    @Volatile internal final override var files: GuestFiles? = null
         private set
     protected fun readConsole(input: java.io.InputStream, consume: (Packet) -> Unit) = ConsoleCodec.read(input) { packet ->
         when (packet.type) {
             "CAPS" -> {
                 val caps = packet.text().split(' ')
-                if (!offered && "wire-v2e" in caps) {
-                    offered = true
-                    val option = if ("display-port-v1" in caps && openDisplay(consume)) "v2 display" else "v2"
-                    send(ConsoleCodec.guest("WIRE", option.toByteArray()))
-                }
                 if (files == null && ("share-v1" in caps || "share-v2" in caps)) {
-                    files = GuestFiles("share-v2" in caps, ::send, ::enqueue, "upload-zlib-v1" in caps)
+                    files = GuestFiles("share-v2" in caps, ::send, ::enqueue, "upload-zlib-v1" in caps, smallConsoleReads)
+                }
+                if (offered == null && "wire-v2e" in caps) {
+                    val share = files
+                    val mode = WireMode(
+                        "display-port-v1" in caps && openDisplay(consume),
+                        share != null && "reply-port-v1" in caps && openReplies { share.receive(it, dedicated = true) }
+                    )
+                    offered = mode
+                    send(ConsoleCodec.guest("WIRE", mode.option.toByteArray()))
                 }
                 consume(packet)
             }
-            "WIREOK" -> if (offered && packet.text() in setOf("v2", "v2 display")) {
+            "WIREOK" -> {
+                val available = offered ?: return@read
+                val mode = WireMode.parse(packet.text()) ?: return@read
+                if (mode.display && !available.display || mode.files && !available.files) return@read
+                offered = mode
                 binary = true
+                files?.dedicatedReplies = mode.files
                 consume(packet)
             }
             "FOK", "FERR" -> files?.receive(packet)

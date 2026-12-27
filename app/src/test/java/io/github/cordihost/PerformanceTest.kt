@@ -40,12 +40,47 @@ class PerformanceTest {
         assertThrows(EOFException::class.java) {
             ConsoleCodec.read("CH2 PATCH 10\nabc".byteInputStream(), true) {}
         }
-        for (bad in listOf("CH2 OUT 2\nok", "CH1 BYE \n", "log\n")) {
+        for (bad in listOf("CH2 OUT 2\nok", "CH1 BYE \n", "log\n", "CH2 FOK 4\n1234")) {
             assertThrows(IllegalStateException::class.java) {
                 ConsoleCodec.read(bad.byteInputStream(), true) {}
             }
         }
         ConsoleCodec.read("CH2 JPEG 4\nabcd".byteInputStream(), true) { assertEquals("abcd", it.text()) }
+    }
+
+    @Test fun filePortAcceptsOnlyCompleteBoundedBinaryReplies() {
+        for (bad in listOf("CH2 OUT 2\nok", "CH1 FOK MTIzNA==\n", "CH2 PATCH 4\nabcd", "CH2 FOK 65541\n",
+            "CH2 FOK 3\nabc", "CH2 FERR 4\n1234", "CH2 FOK +4\n1234", "CH1 BYE \n", "0".repeat(33), "\n")) {
+            assertThrows(IllegalStateException::class.java) {
+                ConsoleCodec.readReplies(bad.byteInputStream()) { fail("Unexpected file reply") }
+            }
+        }
+        for (bad in listOf("CH2 FOK 4\n123", "CH2 FOK 10")) {
+            assertThrows(EOFException::class.java) { ConsoleCodec.readReplies(bad.byteInputStream()) { fail() } }
+        }
+        val body = ByteArray(ConsoleCodec.BULK + 4) { it.toByte() }
+        val messages = "CH2 FOK 65540\n".toByteArray() + body + "CH2 FOK 4\n7890".toByteArray()
+        for (chunk in listOf(1, 113, 32768)) {
+            val input = object : ByteArrayInputStream(messages) {
+                override fun read(b: ByteArray, off: Int, len: Int) = super.read(b, off, minOf(chunk, len))
+            }
+            val packets = mutableListOf<Packet>()
+            ConsoleCodec.readReplies(input) { packets.add(it) }
+            assertEquals(listOf("FOK", "FOK"), packets.map { it.type })
+            assertArrayEquals(body, packets[0].body)
+            assertEquals("7890", packets[1].text())
+        }
+    }
+
+    @Test fun performanceReflectsIndependentGuestPortRevocation() {
+        val meter = Performance()
+        for ((display, files) in listOf(true to true, false to true, true to false, false to false)) {
+            meter.wire(display, files)
+            val stats = meter.snapshot()
+            assertTrue(stats.binary)
+            assertEquals(display, stats.separateDisplay)
+            assertEquals(files, stats.separateFiles)
+        }
     }
 
     @Test fun sendingBulkDoesNotModifyBuffersAndDowngradesOnExistingDisks() {

@@ -42,7 +42,7 @@ def configure_session():
 
 
 def session(serial):
-    console = wire.Console(serial, wire.display_port())
+    console = wire.Console(serial, wire.output_port(wire.DISPLAY), wire.output_port(wire.FILE_REPLIES))
     configure_session()
     emit = console.emit
 
@@ -57,6 +57,8 @@ def session(serial):
             b'document-v1 pointer-v2 windows-v2 wire-v2e watch-v1 upload-zlib-v1')
     if console.frames is not None:
         caps += b' display-port-v1'
+    if console.replies is not None:
+        caps += b' reply-port-v1'
     emit(b'CAPS', caps)
     emit(b'HELLO', b'debian-13 arm64 v1')
     if os.path.exists('/run/cordi-resize-failed'):
@@ -90,7 +92,12 @@ def session(serial):
                         agent.answer(payload)
                     elif kind in (b'FLIST', b'FPAGE', b'FMKDIR', b'FREAD', b'FHASH',
                                   b'FGET', b'FNEXT', b'FPUT', b'FWRITE', b'FZWRITE', b'FSAVE', b'FCANCEL'):
+                        was_dedicated = console.file_port
                         share.receive(kind, payload, emit)
+                        if kind == b'FREAD' and was_dedicated and not console.file_port:
+                            # Further reads already in flight must not flood
+                            # hvc0 with 64 KiB blocks after a port failure.
+                            share.close()
                     elif kind == b'STOP':
                         return
                 except Exception as error:

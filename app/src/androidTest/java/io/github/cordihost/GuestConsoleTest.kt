@@ -194,7 +194,7 @@ class GuestConsoleTest {
             }
             val performance = host.performance.snapshot()
             android.util.Log.i("CordiCheck", "Shared console $performance")
-            assertTrue(performance.binary && !performance.separateDisplay)
+            assertTrue(performance.binary && !performance.separateDisplay && !performance.separateFiles)
             assertTrue(performance.patches > 0)
             assertTrue(performance.texture.swaps > 0 && performance.texture.rebuilds >= 3)
             assertTrue(performance.texture.uploads > performance.texture.rebuilds)

@@ -70,7 +70,8 @@ wait_for_launcher() {
     adb shell dumpsys window displays | grep 'mCurrentFocus=' >> evidence/launcher.txt || true
     return 1
 }
-adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.HOME > /dev/null
+# Boot already starts HOME. A second launch while system apps are still
+# handling the boot broadcasts can block the launcher on a cold AVD.
 adb shell cmd package wait-for-background-handler --timeout 45000
 wait_for_launcher before-install
 adb install -r dist/apks/CordiHost.apk

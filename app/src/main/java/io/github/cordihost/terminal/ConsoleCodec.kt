@@ -10,6 +10,21 @@ data class Packet(val type: String, val body: ByteArray) {
     fun text(): String = body.toString(Charsets.UTF_8)
 }
 
+/** The guest can revoke either output port without resetting the console. */
+internal data class WireMode(val display: Boolean, val files: Boolean) {
+    val option get() = "v2" + (if (display) " display" else "") + (if (files) " files" else "")
+
+    companion object {
+        fun parse(option: String): WireMode? = when (option) {
+            "v2" -> WireMode(false, false)
+            "v2 display" -> WireMode(true, false)
+            "v2 files" -> WireMode(false, true)
+            "v2 display files" -> WireMode(true, true)
+            else -> null
+        }
+    }
+}
+
 object ConsoleCodec {
     private const val MAX_LINE = 2 * 1024 * 1024
     const val MAX_CHUNK = 4096
@@ -111,12 +126,21 @@ object ConsoleCodec {
         "WINDOWS" to BULK, "CLIP" to 8192 + 8
     )
 
+    private enum class Source { CONSOLE, DISPLAY, REPLIES }
+
+    fun read(stream: InputStream, framesOnly: Boolean = false, consume: (Packet) -> Unit) =
+        parse(stream, if (framesOnly) Source.DISPLAY else Source.CONSOLE, consume)
+
+    internal fun readReplies(stream: InputStream, consume: (Packet) -> Unit) =
+        parse(stream, Source.REPLIES, consume)
+
     /** Boot messages and control stay on CH1. After WIREOK a CH2 header
      * gives the exact raw byte count. Newlines in its body are ordinary data. */
-    fun read(stream: InputStream, framesOnly: Boolean = false, consume: (Packet) -> Unit) {
+    private fun parse(stream: InputStream, source: Source, consume: (Packet) -> Unit) {
         val buf = ByteArray(32768)
         val line = ByteArrayOutputStream(128)
-        var binary = framesOnly
+        val dedicated = source != Source.CONSOLE
+        var binary = dedicated
         var start = 0
         var end = 0
         while (true) {
@@ -125,7 +149,7 @@ object ConsoleCodec {
                 start = 0
                 if (end == -1) {
                     if (line.size() > 0) {
-                        if (framesOnly) throw EOFException("不完整的显示头")
+                        if (dedicated) throw EOFException("独立通道消息头不完整")
                         consume(Packet("LOG", line.toByteArray().copyOf(minOf(512, line.size()))))
                     }
                     return
@@ -134,12 +158,15 @@ object ConsoleCodec {
             }
             var pos = start
             while (pos < end && buf[pos] != 10.toByte()) pos++
-            check(line.size() + pos - start <= (if (framesOnly) 32 else MAX_LINE)) { "控制台数据超过限制" }
+            check(line.size() + pos - start <= (if (dedicated) 32 else MAX_LINE)) { "控制台数据超过限制" }
             line.write(buf, start, pos - start)
             start = pos
             if (pos == end) continue
             start++
-            if (line.size() == 0) continue
+            if (line.size() == 0) {
+                check(!dedicated) { "独立通道消息头为空" }
+                continue
+            }
             val bytes = line.toByteArray()
             line.reset()
             if (binary && bytes.size >= 4 && bytes[0] == 'C'.code.toByte() &&
@@ -148,8 +175,12 @@ object ConsoleCodec {
                 val header = String(bytes, Charsets.US_ASCII).split(' ')
                 check(header.size == 3 && header[2].length in 1..7 && header[2].all { it in '0'..'9' })
                 val type = header[1]
-                check(!framesOnly || type == "JPEG" || type == "PATCH") { "显示通道消息无效" }
                 val length = header[2].toInt()
+                when (source) {
+                    Source.DISPLAY -> check(type == "JPEG" || type == "PATCH") { "显示通道消息无效" }
+                    Source.REPLIES -> check(type == "FOK" && length >= 4) { "文件回复无效" }
+                    Source.CONSOLE -> Unit
+                }
                 check(length <= (binaryLimits[type] ?: -1)) { "二进制消息不受支持或过长" }
                 val body = ByteArray(length)
                 var filled = minOf(length, end - start)
@@ -162,9 +193,9 @@ object ConsoleCodec {
                 }
                 consume(Packet(type, body))
             } else {
-                check(!framesOnly) { "显示通道数据无效" }
+                check(!dedicated) { "独立通道数据无效" }
                 val packet = decode(bytes)
-                if (packet.type == "WIREOK" && (packet.text() == "v2" || packet.text() == "v2 display")) {
+                if (packet.type == "WIREOK" && WireMode.parse(packet.text()) != null) {
                     binary = true
                 }
                 consume(packet)

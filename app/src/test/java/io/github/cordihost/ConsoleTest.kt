@@ -106,6 +106,45 @@ class ConsoleTest {
         assertArrayEquals(frame, packets[4].body)
     }
 
+    @Test fun negotiatesOnlyAvailablePortsAndAllowsIndependentRevocation() {
+        for (option in listOf("v2", "v2 display", "v2 files", "v2 display files")) {
+            val mode = checkNotNull(WireMode.parse(option))
+            assertEquals(option, mode.option)
+            val session = object : LinuxSession() {
+                override val output = ByteArrayOutputStream()
+                override val smallConsoleReads = true
+                override fun openDisplay(consume: (Packet) -> Unit) = mode.display
+                override fun openReplies(consume: (Packet) -> Unit): Boolean {
+                    checkNotNull(files)
+                    return mode.files
+                }
+                override fun receive(consume: (Packet) -> Unit) {
+                    val caps = "share-v2 wire-v2e display-port-v1 reply-port-v1"
+                    val stream = ConsoleCodec.guest("CAPS", caps.toByteArray()) +
+                        ConsoleCodec.guest("WIREOK", option.toByteArray()) + "CH2 OUT 2\nok".toByteArray() +
+                        ConsoleCodec.guest("WIREOK", "v2".toByteArray()) +
+                        ConsoleCodec.guest("WIREOK", "v2 files".toByteArray())
+                    readConsole(stream.inputStream(), consume)
+                }
+                override fun disconnect() { files?.close() }
+                fun feed(consume: (Packet) -> Unit) = receive(consume)
+            }
+            session.use {
+                val packets = mutableListOf<Packet>()
+                session.feed {
+                    if (it.type == "OUT") assertEquals(mode.files, session.files?.dedicatedReplies)
+                    packets.add(it)
+                }
+                assertEquals(listOf("CAPS", "WIREOK", "OUT", "WIREOK"), packets.map { it.type })
+                assertEquals("ok", packets[2].text())
+                assertFalse(checkNotNull(session.files).dedicatedReplies)
+            }
+        }
+        for (invalid in listOf("v1", "v2 files display", "v2 files files", "v2  display", "v2 files ")) {
+            assertNull(WireMode.parse(invalid))
+        }
+    }
+
     @Test fun boundInputAndResize() {
         assertArrayEquals(byteArrayOf(0, 0, 1, 0, 0, 35), ConsoleCodec.size(false, 256, 35))
         assertArrayEquals(byteArrayOf(0, 1, 3), ConsoleCodec.local(byteArrayOf(3)))

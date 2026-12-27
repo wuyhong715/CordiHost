@@ -2,6 +2,7 @@ import base64
 import importlib.util
 from pathlib import Path
 import socket
+import threading
 import unittest
 
 
@@ -65,6 +66,74 @@ class TransportTest(unittest.TestCase):
         self.assertEqual(self.reader.recv(64), b'CH1 WIREOK djI=\nCH2 PATCH 5\nimage')
         self.assertIsNone(self.console.frames)
         self.assertFalse(self.console.dedicated)
+
+    def test_optional_file_replies_require_explicit_opt_in(self):
+        rx, tx = socket.socketpair()
+        self.console.replies = tx.detach()
+        with rx:
+            self.console.negotiate(b'v2 display')
+            self.assertEqual(self.reader.recv(64), b'CH1 WIREOK djI=\n')
+            self.console.emit(b'FOK', b'abcd')
+            self.assertEqual(self.reader.recv(64), b'CH2 FOK 4\nabcd')
+            self.assertFalse(self.console.file_port)
+        with self.assertRaises(ValueError):
+            wire.output_port(b'other')
+
+    def test_backpressure_on_file_replies_does_not_block_the_display(self):
+        rx, tx = socket.socketpair()
+        screen, frames = socket.socketpair()
+        tx.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        tx.setblocking(False)
+        self.console.replies = tx.detach()
+        self.console.frames = frames.detach()
+        with rx, screen:
+            rx.settimeout(3)
+            screen.settimeout(3)
+            self.console.negotiate(b'v2 display files')
+            self.assertEqual(self.reader.recv(64), b'CH1 WIREOK ' + base64.b64encode(b'v2 display files') + b'\n')
+            block = b'1234' + bytes(range(256)) * 256
+            expected = wire.header(b'FOK', len(block)) + block
+            worker = threading.Thread(target=self.console.emit, args=(b'FOK', block))
+            worker.start()
+            prefix = rx.recv(5)
+            self.assertTrue(worker.is_alive())
+            self.console.emit(b'PATCH', b'pixels')
+            self.assertEqual(screen.recv(64), b'CH2 PATCH 6\npixels')
+            self.console.emit(b'OUT', b'terminal')
+            self.assertEqual(self.reader.recv(64), b'CH2 OUT 8\nterminal')
+            while len(prefix) < len(expected):
+                chunk = rx.recv(4096)
+                self.assertTrue(chunk)
+                prefix += chunk
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(prefix, expected)
+        self.console.emit(b'FOK', b'1234' + bytes(65536))
+        reply = self.reader.recv(512).splitlines()
+        self.assertEqual(reply[0], b'CH1 WIREOK ' + base64.b64encode(b'v2 display'))
+        self.assertTrue(reply[1].startswith(b'CH1 FERR '))
+        self.assertTrue(base64.b64decode(reply[1].split()[2]).startswith(b'1234'))
+        self.assertFalse(self.console.file_port)
+        self.assertTrue(self.console.dedicated)
+
+    def test_display_failure_does_not_interrupt_file_acknowledgements(self):
+        rx, tx = socket.socketpair()
+        screen, frames = socket.socketpair()
+        self.console.frames = frames.detach()
+        self.console.replies = tx.detach()
+        screen.close()
+        with rx:
+            rx.settimeout(2)
+            self.console.negotiate(b'v2 display files')
+            self.reader.recv(64)
+            self.console.emit(b'JPEG', b'img')
+            self.assertEqual(self.reader.recv(64),
+                             b'CH1 WIREOK ' + base64.b64encode(b'v2 files') + b'\nCH2 JPEG 3\nimg')
+            self.console.emit(b'FOK', b'1234')
+            self.assertEqual(rx.recv(64), b'CH2 FOK 4\n1234')
+            self.assertTrue(self.console.file_port)
+        self.console.emit(b'FOK', b'1234')
+        self.assertEqual(self.reader.recv(64), b'CH1 WIREOK djI=\nCH2 FOK 4\n1234')
 
     def test_invalid_headers_are_rejected_before_processing_body(self):
         for bad in (b'CH2 FWRITE -1\n', b'CH2 FWRITE 87425\n', b'CH2 FWRITE 65569\n' + b'x'*65569,

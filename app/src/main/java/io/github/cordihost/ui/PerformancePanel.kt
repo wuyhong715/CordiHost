@@ -122,6 +122,8 @@ private fun Readings(data: Readout) {
     Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(when {
+            s.separateDisplay && s.separateFiles -> "二进制传输 · 显示与文件回读各用独立通道"
+            s.separateFiles -> "二进制传输 · 独立文件回读通道"
             s.separateDisplay -> "二进制传输 · 独立显示通道"
             s.binary -> "二进制传输 · 共享控制台"
             else -> "兼容传输 · 共享控制台"
