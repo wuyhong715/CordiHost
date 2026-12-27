@@ -106,14 +106,18 @@ class ConsoleView(
     internal suspend fun renderOutput() {
         page.collectLatest { current ->
             if (current == null) return@collectLatest
-            // Choose the supported API once for this document, outside the hot loop.
-            val post: (ByteArray) -> Unit = when {
-                WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER) ->
+            // Replay boundaries are text even on WebViews with ArrayBuffer.
+            // Select both channels once per document, outside the hot loop.
+            val postText: (String) -> Unit =
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                    { text -> current.reply.postMessage(text) }
+                } else return@collectLatest
+            val post: (ByteArray) -> Unit =
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)) {
                     { bytes -> current.reply.postMessage(bytes) }
-                WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ->
-                    { bytes -> current.reply.postMessage(Base64.getEncoder().encodeToString(bytes)) }
-                else -> return@collectLatest
-            }
+                } else {
+                    { bytes -> postText(Base64.getEncoder().encodeToString(bytes)) }
+                }
             while (true) {
                 val wasReplay = current.output.replaying
                 val bytes = current.output.next()
@@ -121,7 +125,7 @@ class ConsoleView(
                 // Use the same ordered channel as the data. '!' cannot
                 // start a base64 block on WebViews without ArrayBuffer.
                 if (current.output.replaying != wasReplay) {
-                    current.reply.postMessage(if (current.output.replaying) "!replay" else "!live")
+                    postText(if (current.output.replaying) "!replay" else "!live")
                 }
                 post(bytes)
             }

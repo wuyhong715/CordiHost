@@ -1,5 +1,17 @@
 # CordiHost 0.5.0 性能与复测
 
+## 找到两个开关
+
+<p align="center">
+  <a href="lock-screen.webp"><img src="lock-screen.webp" width="30%" alt="本机终端锁屏运行面板，已启用 30 分钟"></a>
+  <a href="desktop-graphics.webp"><img src="desktop-graphics.webp" width="30%" alt="Debian 桌面设置，已选 GPU 优先，检测到软件渲染"></a>
+</p>
+
+- **锁屏运行**　点工作区或终端底栏的闪电，选择本次任务需要的时间。面板会显示剩余时间和系统电池限制。编译或下载提前结束时，可在通知里点「恢复省电」。
+- **桌面图形**　在 Debian 桌面点齿轮，向下滚动到「GPU 优先」。检查「上次绘制」里的驱动名。出现黑屏或花屏可以切到「兼容模式」，当前窗口会保留。
+
+截图来自 [Android 15 设备测试](https://github.com/wuyhong715/CordiHost/actions/runs/52078080484)。右图的 SwiftShader 在 CPU 上运行 OpenGL ES，说明仅凭选中「GPU 优先」无法判定手机用了硬件加速。
+
 ## 在手机上看一次会话
 
 启动 Debian，点「桌面设置 → 性能统计 → 查看」。也可以回到工作区，从「环境设置」进入。请先看顶部的传输方式和当前分辨率。两台手机即使分辨率相同，AVF 与软件模拟的处理器开销也会相差很大。

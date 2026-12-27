@@ -8,7 +8,7 @@ CordiHost 把一台 Debian 13 电脑装进 Android。手机竖着用手指操作
 
 <p align="center">
   <a href="docs/workspace.webp"><img src="docs/workspace.webp" width="14%" alt="CordiHost 工作区"></a>
-  <a href="docs/terminal.webp"><img src="docs/terminal.webp" width="14%" alt="ARM64 Debian 终端和中文文件"></a>
+  <a href="docs/terminal.webp"><img src="docs/terminal.webp" width="14%" alt="ARM64 Debian 终端和底栏的锁屏运行按钮"></a>
   <a href="docs/desktop.webp"><img src="docs/desktop.webp" width="69%" alt="横屏下的 IceWM 和 XTerm"></a>
 </p>
 
@@ -36,6 +36,8 @@ CordiHost 把一台 Debian 13 电脑装进 Android。手机竖着用手指操作
 - 选择 30 分钟、2 小时或 8 小时，宿主会申请让 CPU 在熄屏时继续工作。启动前选择会从前台服务就绪时开始计时，包含首次部署和开机。运行中选择会重新计时。设置只对这一次有效，结束会话、启动失败或到时都会释放唤醒锁。
 - 「恢复省电」会结束 CPU 唤醒并保留会话。「停止会话」会结束当前环境，请先保存文件。允许会话通知后可在通知栏查看倒计时并执行这两个操作。拒绝通知权限也能使用锁屏运行。
 - 保持 CPU 唤醒会增加耗电和发热。深度休眠、系统电池策略和厂商后台限制仍会影响 CPU 或网络。可在锁屏运行面板查看后台限制和电池优化状态，按需打开系统设置。应用不会自动申请豁免，系统强行停止、重启、内存回收或 Shizuku 断开仍可能中断任务，重要文件请及时保存。
+
+[查看锁屏运行和桌面图形设置](docs/performance.md#找到两个开关)　·　[在手机上复测](docs/performance.md#在-debian-中复测锁屏和桌面)
 
 ## 桌面和应用
 
