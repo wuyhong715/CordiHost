@@ -208,6 +208,49 @@ class DesktopGlTest {
         assertEquals(Color.BLACK, original.snapshot().getPixel(40, 40))
     }
 
+    @Test fun compactingTheSnapshotDoesNotReuploadAnUpToDateTexture() {
+        val w = 160
+        val h = 128
+        val expected = image(w, h, Color.BLACK)
+        val canvas = Canvas(expected)
+        var frame = DesktopFrame.full(image(w, h, Color.BLACK))
+        fun scene() = DesktopScene(frame, 0f, 0f, 1f, w, h)
+        fun edit(x: Int, y: Int, width: Int, height: Int, color: Int) {
+            val part = image(width, height, color)
+            canvas.drawBitmap(part, x.toFloat(), y.toFloat(), null)
+            frame = frame.append(x, y, part)
+        }
+        context(w, h) { texture ->
+            assertEquals(Upload(true, 1, w * h), texture.draw(scene(), w, h))
+            // Like a scrolling text pane, the changed rectangle moves by
+            // a few pixels. Every third patch hits the replay area bound.
+            repeat(36) { i ->
+                edit(5 + i % 5, 12, 80, 48, Color.rgb(i * 7, 90, 130))
+                assertEquals(if (i % 3 == 2) w * h else 0, frame.copiedPixels)
+                assertEquals(Upload(false, 1, 80 * 48), texture.draw(scene(), w, h, 1))
+                assertTrue(texture.clipped)
+            }
+            assertPixels(expected)
+            // An older texture must still recover the skipped changes.
+            repeat(3) { i -> edit(60 + i, 30, 80, 48, Color.rgb(30, i * 100, 120)) }
+            assertEquals(Upload(true, 1, w * h), texture.draw(scene(), w, h, 1))
+            assertPixels(expected)
+            // Small edits can hit the count bound before the area bound.
+            repeat(65) { i ->
+                edit(1 + i, 100, 3, 4, Color.rgb(40, 80, i * 3))
+                assertEquals(if (i == 64) w * h else 0, frame.copiedPixels)
+                assertEquals(Upload(false, 1, 12), texture.draw(scene(), w, h, 1))
+            }
+            assertPixels(expected)
+            assertTrue(expected.sameAs(frame.snapshot().apply { setHasAlpha(false) }))
+        }
+        context(w, h) { texture ->
+            assertEquals(Upload(true, 1, w * h), texture.draw(scene(), w, h))
+            assertPixels(expected)
+        }
+        Log.i("CordiCheck", "GLES snapshot compaction: 13 incremental uploads, skipped edits and fresh context verified")
+    }
+
     @Test fun subimageVolumeAndOutputAtPhoneAndFullHd() {
         val results = JSONArray()
         for ((w, h) in listOf(720 to 1200, 1920 to 1080)) context(w, h) { texture ->

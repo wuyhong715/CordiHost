@@ -20,7 +20,8 @@ internal class DesktopFrame private constructor(
     val copiedPixels: Int,
     val decodeStarted: Long,
     private val updates: List<Update> = emptyList(),
-    private val pendingPixels: Int = 0
+    private val pendingPixels: Int = 0,
+    private val mergedUpdate: Update? = null
 ) {
     val revision = revisions.incrementAndGet()
     val width = base.width
@@ -64,10 +65,8 @@ internal class DesktopFrame private constructor(
         // previous rectangle entirely. Drop the obsolete pixels and remember
         // a few revision numbers so a delayed renderer can still catch up.
         val prior = updates.lastOrNull()?.takeIf { it.coveredBy(left, top, image) }
-        val pending = pendingPixels - (prior?.area ?: 0) + image.width * image.height
-        if ((prior == null && updates.size >= MAX_UPDATES) || pending * 2 >= width * height) {
-            return merge(left, top, image, started)
-        }
+        val area = image.width * image.height
+        if (area * 2 >= width * height) return merge(left, top, image, started)
         image.density = Bitmap.DENSITY_NONE
         val parents = if (prior == null) longArrayOf(revision) else {
             val n = minOf(7, prior.parents.size)
@@ -76,14 +75,26 @@ internal class DesktopFrame private constructor(
                 prior.parents.copyInto(ids, 1, 0, n)
             }
         }
+        val update = Update(parents, left, top, image)
+        val pending = pendingPixels - (prior?.area ?: 0) + area
+        if ((prior == null && updates.size >= MAX_UPDATES) || pending * 2 >= width * height) {
+            // Compact the CPU snapshot without invalidating a current GPU
+            // texture. Only this frame keeps the final opaque patch, already
+            // included in its base. It replaces the entire pending list.
+            return merge(left, top, image, started, update)
+        }
         val retained = if (prior == null) updates else updates.dropLast(1)
-        return DesktopFrame(base, tiles, 0, started, retained + Update(parents, left, top, image), pending)
+        return DesktopFrame(base, tiles, 0, started, retained + update, pending)
     }
 
     /** Return true for a texture rebuild. A GL context only retains a
      * revision number. A missing ancestor requires the whole current image. */
     fun uploadSince(previous: Long?, upload: (Int, Int, Bitmap) -> Unit): Boolean {
         if (previous == revision) return false
+        if (previous != null && mergedUpdate != null && previous in mergedUpdate.parents) {
+            upload(mergedUpdate.x, mergedUpdate.y, mergedUpdate.pixels)
+            return false
+        }
         val first = if (previous == null) -1 else updates.indexOfLast { previous in it.parents }
         if (first == -1) {
             upload(0, 0, base)
@@ -96,13 +107,13 @@ internal class DesktopFrame private constructor(
         return first == -1
     }
 
-    private fun merge(left: Int, top: Int, image: Bitmap, started: Long): DesktopFrame {
+    private fun merge(left: Int, top: Int, image: Bitmap, started: Long, update: Update? = null): DesktopFrame {
         image.density = Bitmap.DENSITY_NONE
         val merged = bitmap(width, height)
         val canvas = Canvas(merged)
         draw(canvas, null)
         canvas.drawBitmap(image, left.toFloat(), top.toFloat(), null)
-        return DesktopFrame(merged, arrayOfNulls(tiles.size), width * height, started)
+        return DesktopFrame(merged, arrayOfNulls(tiles.size), width * height, started, mergedUpdate = update)
     }
 
     fun patch(left: Int, top: Int, image: Bitmap, started: Long = System.nanoTime()): DesktopFrame {
