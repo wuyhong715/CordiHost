@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.cordihost.MainActivity
 import io.github.cordihost.R
@@ -95,8 +96,12 @@ class SessionService : Service() {
             if (!controller.state.value.busy) stopSelfResult(startId)
             return START_NOT_STICKY
         }
-        startForeground(NOTIFICATION, notification(id, notice))
         if (session == id) return START_NOT_STICKY
+        if (!publish(id, notice)) {
+            controller.serviceRejected(id)
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
         updates?.cancel()
         owner = controller
         session = id
@@ -111,12 +116,25 @@ class SessionService : Service() {
                     if (power.owns(id) && shown != next) {
                         // Keep the foreground notification accurate even if the
                         // system currently hides it for lack of notification permission.
-                        startForeground(NOTIFICATION, notification(id, next))
-                        shown = next
+                        if (publish(id, next)) shown = next
                     }
                 }
         }
         return START_NOT_STICKY
+    }
+
+    private fun publish(id: String, notice: Notice): Boolean {
+        val message = notification(id, notice)
+        // Android may disallow promotion after startForegroundService()
+        // succeeds, e.g. when visibility changes between the two calls.
+        try {
+            startForeground(NOTIFICATION, message)
+            return true
+        } catch (e: RuntimeException) {
+            if (e !is SecurityException && e !is IllegalStateException) throw e
+            Log.w("CordiSession", "Foreground service rejected: ${e.javaClass.simpleName}")
+            return false
+        }
     }
 
     override fun onDestroy() {

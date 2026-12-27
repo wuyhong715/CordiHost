@@ -2,6 +2,10 @@
 set -euo pipefail
 mkdir -p evidence
 capture() {
+    if [[ -n "${trace_pid:-}" ]]; then
+        kill "$trace_pid" 2>/dev/null || true
+        wait "$trace_pid" || true
+    fi
     adb logcat -b crash -d > evidence/crashes.txt || true
     adb shell dumpsys activity exit-info io.github.cordihost > evidence/exits.txt || true
     if [[ -n "${log_pid:-}" ]]; then kill "$log_pid" 2>/dev/null || true; fi
@@ -16,7 +20,7 @@ capture() {
             adb exec-out run-as io.github.cordihost cat "files/$file.png" > "evidence/$file.png"
         fi
     done
-    for file in tiles gles power presentation; do
+    for file in tiles gles power presentation software-power; do
         if adb shell run-as io.github.cordihost test -s "files/$file.json"; then
             adb exec-out run-as io.github.cordihost cat "files/$file.json" > "evidence/$file.json"
         fi
@@ -79,8 +83,11 @@ runner=io.github.cordihost.test/io.github.cordihost.HostTestRunner
 if [[ "${1:-console}" = software ]]; then
     adb logcat -T 1 -s CordiCheck:I CordiDisplay:W AndroidRuntime:E lmkd:I libc:E > evidence/progress.txt &
     log_pid=$!
-    adb shell am instrument -w -r -e class "$test_class" "$runner" | tee evidence/device.txt
+    soak=false
+    if [[ "${2:-short}" = soak ]]; then soak=true; fi
+    adb shell am instrument -w -r -e class "$test_class" -e cordiScreenTest true -e cordiSoak "$soak" "$runner" | tee evidence/device.txt
     grep -Eq 'OK \(1 test\)' evidence/device.txt
+    adb shell run-as io.github.cordihost test -s files/software-power.json
     exit
 fi
 # Exercise actual notification actions in the console suite. The software
@@ -107,13 +114,28 @@ for _ in $(seq 1 180); do
     sleep 1
 done
 listening
+# Limit tracing to the X11 comparison in the disposable console emulator.
+# Use a pinned host tool with the system perfetto service, without adb root.
+recorder="$RUNNER_TEMP/record_android_trace"
+curl -fsSL --retry 3 https://raw.githubusercontent.com/google/perfetto/v59.1/tools/record_android_trace -o "$recorder"
+echo "3ddaeac2c8071e079f7f76e002a880e0fc44a13a4d710817081e7223c9693388  $recorder" | sha256sum -c -
 adb logcat -T 1 -s CordiCheck:I CordiDisplay:W ActivityTaskManager:I AndroidRuntime:E chromium:W lmkd:I > evidence/progress.txt &
 log_pid=$!
-adb shell am instrument -w -r -e notClass "$test_class" -e projectFixture "$fixture" -e cordiScreenTest true "$runner" | tee evidence/device.txt
+(
+    until grep -q 'CordiCheck: BeginPresentationTrace' evidence/progress.txt; do sleep .25; done
+    exec python3 -u "$recorder" -c scripts/presentation.pftxt -n -o evidence/presentation.perfetto-trace
+) > evidence/perfetto.log 2>&1 &
+trace_pid=$!
+adb shell am instrument -w -r -e notClass "$test_class" -e projectFixture "$fixture" \
+    -e cordiScreenTest true -e cordiTrace true "$runner" | tee evidence/device.txt
 grep -Eq 'OK \([1-9][0-9]* tests?\)' evidence/device.txt
 for file in power gles presentation; do
     adb shell run-as io.github.cordihost test -s "files/$file.json"
 done
+timeout 120 tail --pid="$trace_pid" -f /dev/null
+wait "$trace_pid"
+trace_pid=''
+test -s evidence/presentation.perfetto-trace
 adb exec-out cat "/sdcard/$fixture/result/说明.txt" | cmp - "$RUNNER_TEMP/readme.txt"
 adb exec-out cat "/sdcard/$fixture/result/src/cordi.c" | cmp - guest/cli/cordi.c
 adb exec-out cat "/sdcard/$fixture/result/new.txt" | grep -qx 'from-debian'

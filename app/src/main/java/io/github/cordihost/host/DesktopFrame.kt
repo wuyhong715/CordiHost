@@ -28,7 +28,12 @@ internal class DesktopFrame private constructor(
     private val columns = TileGrid.count(width)
     internal val tileCount get() = tiles.count { it != null }
 
-    private class Update(val parent: Long, val x: Int, val y: Int, val pixels: Bitmap)
+    private class Update(val parents: LongArray, val x: Int, val y: Int, val pixels: Bitmap) {
+        val area get() = pixels.width * pixels.height
+        fun coveredBy(left: Int, top: Int, image: Bitmap) =
+            left <= x && top <= y && left + image.width >= x + pixels.width &&
+                top + image.height >= y + pixels.height
+    }
     private class Tile(val clip: Rect, val x: Int, val y: Int, val pixels: Bitmap)
 
     /** The caller supplies the viewport transform. The 1 px apron lets the GPU
@@ -55,20 +60,31 @@ internal class DesktopFrame private constructor(
         if (image.hasAlpha() || image.config != Bitmap.Config.ARGB_8888) {
             return patch(left, top, image, started)
         }
-        val area = image.width * image.height
-        if (updates.size >= MAX_UPDATES || (pendingPixels + area) * 2 >= width * height) {
+        // Blinking cursors, scrolling panes and video often replace the
+        // previous rectangle entirely. Drop the obsolete pixels and remember
+        // a few revision numbers so a delayed renderer can still catch up.
+        val prior = updates.lastOrNull()?.takeIf { it.coveredBy(left, top, image) }
+        val pending = pendingPixels - (prior?.area ?: 0) + image.width * image.height
+        if ((prior == null && updates.size >= MAX_UPDATES) || pending * 2 >= width * height) {
             return merge(left, top, image, started)
         }
         image.density = Bitmap.DENSITY_NONE
-        return DesktopFrame(base, tiles, 0, started, updates + Update(revision, left, top, image),
-            pendingPixels + area)
+        val parents = if (prior == null) longArrayOf(revision) else {
+            val n = minOf(7, prior.parents.size)
+            LongArray(n + 1).also { ids ->
+                ids[0] = revision
+                prior.parents.copyInto(ids, 1, 0, n)
+            }
+        }
+        val retained = if (prior == null) updates else updates.dropLast(1)
+        return DesktopFrame(base, tiles, 0, started, retained + Update(parents, left, top, image), pending)
     }
 
     /** Return true for a texture rebuild. A GL context only retains a
      * revision number. A missing ancestor requires the whole current image. */
     fun uploadSince(previous: Long?, upload: (Int, Int, Bitmap) -> Unit): Boolean {
         if (previous == revision) return false
-        val first = if (previous == null) -1 else updates.indexOfLast { it.parent == previous }
+        val first = if (previous == null) -1 else updates.indexOfLast { previous in it.parents }
         if (first == -1) {
             upload(0, 0, base)
             for (tile in tiles) if (tile != null) upload(tile.x, tile.y, tile.pixels)

@@ -109,7 +109,7 @@ private class DisplayThread(
                 val frame = next.scene.frame
                 val upload = gl.draw(next)
                 meter.swapped(frame.revision, frame.decodeStarted, upload.rebuilt, upload.calls,
-                    upload.pixels, frame.width * frame.height, System.nanoTime() - start)
+                    upload.pixels, frame.width * frame.height, System.nanoTime() - start, gl.texture.clipped)
                 if (initial) main.post { ready(this, gl.texture.driver) }
             } catch (error: RuntimeException) {
                 failed = true
@@ -140,10 +140,14 @@ private class DisplayThread(
     }
 }
 
+private const val EGL_BUFFER_AGE_EXT = 0x313D
+
 private class GlWindow {
     private var display = EGL.EGL_NO_DISPLAY
     private var context = EGL.EGL_NO_CONTEXT
     private var window = EGL.EGL_NO_SURFACE
+    private var canQueryAge = false
+    private val age = IntArray(1)
     lateinit var texture: DesktopTexture
         private set
 
@@ -167,11 +171,22 @@ private class GlWindow {
         window = EGL.eglCreateWindowSurface(display, config, surface, intArrayOf(EGL.EGL_NONE), 0)
         verify(window != EGL.EGL_NO_SURFACE)
         verify(EGL.eglMakeCurrent(display, window, window, context))
+        // KHR_partial_update alone requires declaring the damage via
+        // eglSetDamageRegionKHR. Only EXT_buffer_age guarantees retention
+        // without that native entry point.
+        canQueryAge = EGL.eglQueryString(display, EGL.EGL_EXTENSIONS)
+            ?.split(' ')?.contains("EGL_EXT_buffer_age") == true
         texture = DesktopTexture()
     }
 
     fun draw(command: Draw): Upload {
-        val upload = texture.draw(command.scene, command.width, command.height)
+        val bufferAge = if (canQueryAge && EGL.eglQuerySurface(display, window, EGL_BUFFER_AGE_EXT, age, 0)) {
+            age[0]
+        } else {
+            canQueryAge = false
+            0
+        }
+        val upload = texture.draw(command.scene, command.width, command.height, bufferAge)
         verify(EGL.eglSwapBuffers(display, window))
         return upload
     }

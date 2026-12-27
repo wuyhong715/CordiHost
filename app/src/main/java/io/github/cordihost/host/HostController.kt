@@ -376,6 +376,12 @@ class HostController(
         return ready.complete(Unit)
     }
 
+    internal fun serviceRejected(id: String) {
+        if (power.owns(id)) serviceStarting?.completeExceptionally(
+            IllegalStateException("系统拒绝了前台服务，请检查后台运行限制后重试")
+        )
+    }
+
     internal fun serviceLost(id: String) {
         if (!power.owns(id)) return
         power.finish(id)

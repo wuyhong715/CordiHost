@@ -2,8 +2,10 @@ package io.github.cordihost
 
 import android.content.Context
 import android.graphics.Color
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
+import android.os.Trace
 import android.util.Log
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -37,6 +39,12 @@ internal fun checkPresentation(
             SystemClock.sleep(40L)
         } while (SystemClock.elapsedRealtime() < end)
     }
+    // Only the isolated CI device records a system trace. No trace setup
+    // or log trigger is present in the installed application.
+    if (Build.VERSION.SDK_INT >= 29 && InstrumentationRegistry.getArguments().getString("cordiTrace") == "true") {
+        Log.i("CordiCheck", "BeginPresentationTrace")
+        compose.waitUntil(15_000) { Trace.isEnabled() }
+    }
     // Both paths have already rendered the same Thunar window.
     for ((index, gl) in listOf(true, false, false, true).withIndex()) {
         compose.runOnUiThread { host.preferGles(gl) }
@@ -47,12 +55,18 @@ internal fun checkPresentation(
             "test -e $path-ready && echo READY-''$index", "READY-$index")
         pump(1200L)
         val before = meter.snapshot()
-        val time = SystemClock.elapsedRealtime()
+        val mode = if (gl) "GLES" else "Canvas"
+        val time = SystemClock.elapsedRealtimeNanos()
         val cpu = Process.getElapsedCpuTime()
-        compose.runOnUiThread { host.keys("touch $path-go\r") }
-        pump(6600L)
+        Trace.beginSection("CordiHost.$mode.${index + 1}")
+        try {
+            compose.runOnUiThread { host.keys("touch $path-go\r") }
+            pump(6600L)
+        } finally {
+            Trace.endSection()
+        }
         val endCpu = Process.getElapsedCpuTime()
-        val elapsed = SystemClock.elapsedRealtime() - time
+        val end = SystemClock.elapsedRealtimeNanos()
         val after = meter.snapshot()
         val frames = after.frames - before.frames
         val draws = after.displayed - before.displayed
@@ -71,13 +85,14 @@ internal fun checkPresentation(
         screenshot.recycle()
         assertTrue("Missing final paint ${color.toUInt().toString(16)}",
             Color.green(color) > 195 && Color.red(color) < 110 && Color.blue(color) in 135..200)
-        val row = JSONObject().put("round", index + 1).put("path", if (gl) "GLES" else "Canvas")
-            .put("driver", b.graphics.driver).put("x11Edits", 60).put("elapsedMs", elapsed)
+        val row = JSONObject().put("round", index + 1).put("path", mode)
+            .put("driver", b.graphics.driver).put("x11Edits", 60).put("elapsedMs", (end - time) / 1_000_000)
+            .put("startElapsedNs", time).put("endElapsedNs", end)
             .put("processCpuMs", endCpu - cpu).put("received", frames).put("draws", draws)
             .put("patches", after.patches - before.patches)
             .put("patchCopyBytes", after.patchBytesWritten - before.patchBytesWritten)
             .put("textureBytes", b.bytes - a.bytes).put("textureFullEquivalentBytes", b.fullBytes - a.fullBytes)
-            .put("swaps", b.swaps - a.swaps).put("rebuilds", b.rebuilds - a.rebuilds)
+            .put("swaps", b.swaps - a.swaps).put("clipped", b.clipped - a.clipped).put("rebuilds", b.rebuilds - a.rebuilds)
             .put("finalPixel", color.toUInt().toString(16))
         results.put(row)
         Log.i("CordiCheck", "X11 presentation $row")

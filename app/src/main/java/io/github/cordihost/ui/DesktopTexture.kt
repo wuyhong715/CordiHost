@@ -27,7 +27,11 @@ internal class DesktopTexture {
         .apply { put(floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)); position(0) }
     private var width = 0
     private var height = 0
+    private var filter = GL.GL_LINEAR
     private var revision: Long? = null
+    private val damage = BufferDamage()
+    var clipped = false
+        private set
 
     init {
         check(driver.isNotBlank() && program != 0)
@@ -66,8 +70,8 @@ internal class DesktopTexture {
         GL.glGenTextures(1, value, 0)
         texture = value[0]
         GL.glBindTexture(GL.GL_TEXTURE_2D, texture)
-        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
-        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, filter)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, filter)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
         GL.glDisable(GL.GL_DITHER)
@@ -89,7 +93,7 @@ internal class DesktopTexture {
         }
     }
 
-    fun draw(scene: DesktopScene, bufferWidth: Int, bufferHeight: Int): Upload {
+    fun draw(scene: DesktopScene, bufferWidth: Int, bufferHeight: Int, bufferAge: Int = 0): Upload {
         val frame = scene.frame
         if (width != frame.width || height != frame.height) {
             width = frame.width
@@ -101,12 +105,33 @@ internal class DesktopTexture {
         }
         var pixels = 0
         var calls = 0
+        var changed: Damage? = null
         val rebuilt = frame.uploadSince(revision) { x, y, bitmap ->
             GLUtils.texSubImage2D(GL.GL_TEXTURE_2D, 0, x, y, bitmap)
             pixels += bitmap.width * bitmap.height
+            val patch = Damage(x, y, x + bitmap.width, y + bitmap.height)
+            changed = changed?.union(patch) ?: patch
             calls++
         }
+        val projection = Projection(scene.left, scene.top, scene.scale,
+            scene.width, scene.height, bufferWidth, bufferHeight)
+        // At exactly one texel per output pixel, fixed-point filtering can
+        // mix a neighbouring texel into sharp text even at its nominal centre.
+        val aligned = scene.scale == 1f && scene.width == bufferWidth && scene.height == bufferHeight &&
+            scene.left % 1f == 0f && scene.top % 1f == 0f
+        val sampling = if (aligned) GL.GL_NEAREST else GL.GL_LINEAR
+        if (sampling != filter) {
+            filter = sampling
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, filter)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, filter)
+        }
+        val repair = damage.repair(bufferAge, projection, if (rebuilt) null else changed)
         GL.glViewport(0, 0, bufferWidth, bufferHeight)
+        clipped = repair != null && (repair.width < bufferWidth || repair.height < bufferHeight)
+        if (repair != null && clipped) {
+            GL.glEnable(GL.GL_SCISSOR_TEST)
+            GL.glScissor(repair.left, bufferHeight - repair.bottom, repair.width, repair.height)
+        } else GL.glDisable(GL.GL_SCISSOR_TEST)
         GL.glClear(GL.GL_COLOR_BUFFER_BIT)
         GL.glUniform4f(rect, 2f * scene.left / scene.width - 1f, 1f - 2f * scene.top / scene.height,
             2f * width * scene.scale / scene.width, -2f * height * scene.scale / scene.height)

@@ -26,6 +26,7 @@ internal data class TextureStats(
     val graphics: Graphics,
     val swaps: Long,
     val rebuilds: Long,
+    val clipped: Long,
     val uploads: Long,
     val bytes: Long,
     val fullBytes: Long,

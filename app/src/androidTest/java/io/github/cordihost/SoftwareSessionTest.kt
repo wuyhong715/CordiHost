@@ -131,6 +131,7 @@ class SoftwareSessionTest {
             assertTrue(stats.frames > 0 && stats.displayed > 0)
             assertTrue("watch-v1" in host.state.value.guestCapabilities)
             checkConsoleBytes(checkNotNull(host.activeFiles))
+            checkScreenOffDebian(host, ::shell)
             secondTerminal()
             shutdown()
 

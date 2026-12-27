@@ -1,12 +1,9 @@
 package io.github.cordihost
 
-import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
-import android.os.ParcelFileDescriptor
-import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.ui.test.*
@@ -25,16 +22,10 @@ class SessionPowerDeviceTest {
     private val test = InstrumentationRegistry.getInstrumentation()
     private val context get() = test.targetContext
     private val host get() = (context.applicationContext as HostApplication).controller
-    private val power get() = context.getSystemService(PowerManager::class.java)
+    private val screen = TestScreen()
     private val notifications get() = context.getSystemService(NotificationManager::class.java)
 
-    private fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
-        test.uiAutomation.executeShellCommand(command)
-    ).bufferedReader().use { it.readText() }
-
-    private fun held() = shell("dumpsys power").lineSequence().any {
-        it.contains("PARTIAL_WAKE_LOCK") && it.contains("CordiHost:LinuxSession")
-    }
+    private fun held() = screen.held()
 
     private fun notification() = notifications.activeNotifications.firstOrNull {
         it.notification.channelId == SessionService.CHANNEL
@@ -53,7 +44,6 @@ class SessionPowerDeviceTest {
     @Test fun sleepingScreenKeepsPtyWorkingAndStopReleasesTheLock() {
         // Only turn off the display in the workflow's disposable, unlocked AVD.
         assumeTrue(InstrumentationRegistry.getArguments().getString("cordiScreenTest") == "true")
-        assertFalse(context.getSystemService(KeyguardManager::class.java).isDeviceSecure)
         assertTrue(notifications.areNotificationsEnabled())
         val previous = host.state.value.preference
         val evidence = JSONObject()
@@ -61,8 +51,10 @@ class SessionPowerDeviceTest {
         try {
             compose.runOnUiThread { host.preference(Preference.NATIVE) }
             compose.onNodeWithContentDescription("锁屏运行").performClick()
-            compose.onNodeWithText("30 分钟").performScrollTo().performClick()
-            compose.onNodeWithText("30 分钟").assertIsSelected()
+            // A wide workspace also shows the armed duration on its button.
+            val choice = compose.onNode(hasText("30 分钟") and hasAnyAncestor(isDialog()))
+            choice.performScrollTo().performClick()
+            choice.assertIsSelected()
             assertFalse(host.power.state.value.awake)
             assertFalse(held())
             compose.onNodeWithText("完成").performClick()
@@ -87,22 +79,14 @@ class SessionPowerDeviceTest {
                 host.keys("for i in $(seq 1 90); do echo x >> ${counter.name}; sleep 1; done\r")
             }
             waitFor("running PTY counter") { counter.length() >= 2 }
-            try {
-                shell("input keyevent KEYCODE_SLEEP")
-                waitFor("display off") { !power.isInteractive }
-                assertTrue("no partial wake lock with screen off", held())
+            screen.withDisplayOff {
                 val from = counter.length()
                 val start = SystemClock.elapsedRealtime()
                 waitFor("three more PTY ticks during screen off") { counter.length() >= from + 6 }
-                assertFalse(power.isInteractive)
                 assertEquals(Phase.ACTIVE, host.state.value.phase)
                 evidence.put("ticksWhileScreenOff", (counter.length() - from) / 2)
                     .put("elapsedMs", SystemClock.elapsedRealtime() - start)
                     .put("partialWakeLockInDumpsys", true)
-            } finally {
-                shell("input keyevent KEYCODE_WAKEUP")
-                shell("wm dismiss-keyguard")
-                waitFor("wake up") { power.isInteractive }
             }
             assertEquals(original, host.state.value.runId)
             assertEquals(deadline, host.power.state.value.until)

@@ -132,7 +132,7 @@ private fun Readings(data: Readout) {
             Hint("解码与合成  P50 / P95\n${decode(s.decodeP50Us)} / ${decode(s.decodeP95Us)} ms")
             val gl = s.texture
             if (gl.swaps > 0) {
-                Hint("GL 提交 ${gl.swaps} 次  ·  重建 ${gl.rebuilds} 次\n纹理上传 ${size(gl.bytes)}  ·  整帧等量 ${size(gl.fullBytes)}")
+                Hint("GL 提交 ${gl.swaps} 次  ·  局部重绘 ${gl.clipped} 次\n纹理重建 ${gl.rebuilds} 次\n纹理上传 ${size(gl.bytes)}  ·  整帧等量 ${size(gl.fullBytes)}")
                 Hint("纹理更新到提交  P50 / P95\n${decode(gl.submitP50Us)} / ${decode(gl.submitP95Us)} ms")
             }
             if (s.inputSamples > 0) {

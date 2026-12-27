@@ -104,22 +104,39 @@ class DesktopGlTest {
         }
         fun scene() = DesktopScene(frame, 0f, 0f, 1f, w, h)
         context(w, h) { texture ->
-            fun draw() = texture.draw(scene(), w, h)
+            fun draw(age: Int = 0) = texture.draw(scene(), w, h, age)
             assertEquals(Upload(true, 1, w * h), draw())
+            assertFalse(texture.clipped)
             patch(0, 0, 7, 9, Color.GREEN)
-            assertEquals(Upload(false, 1, 63), draw())
+            // A pbuffer keeps its previous contents until we overwrite it.
+            // Emulate age 1, then restore the original content for age 2.
+            assertEquals(Upload(false, 1, 63), draw(1))
+            assertTrue(texture.clipped)
+            assertPixels(expected)
+            GL.glDisable(GL.GL_SCISSOR_TEST)
+            GL.glClearColor(68f / 255f, 68f / 255f, 68f / 255f, 1f)
+            GL.glClear(GL.GL_COLOR_BUFFER_BIT)
+            GL.glClearColor(12f / 255f, 17f / 255f, 20f / 255f, 1f)
+            patch(36, 70, 10, 12, Color.RED)
+            assertEquals(Upload(false, 1, 120), draw(2))
+            assertTrue(texture.clipped)
+            assertPixels(expected)
             // Deliberately present only the last of these four frames.
             patch(w - 1, h - 1, 1, 1, Color.BLUE)
             patch(116, 121, 39, 31, Color.RED)
             patch(127, 127, 41, 9, Color.YELLOW)
             patch(0, h - 2, w, 2, Color.CYAN)
-            assertEquals(Upload(false, 4, 1 + 39 * 31 + 41 * 9 + w * 2), draw())
+            assertEquals(Upload(false, 4, 1 + 39 * 31 + 41 * 9 + w * 2), draw(1))
             assertPixels(expected)
             val scaled = DesktopScene(frame, 16f, 24f, .5f, w, h)
-            assertEquals(Upload(false, 0, 0), texture.draw(scaled, w, h))
+            assertEquals(Upload(false, 0, 0), texture.draw(scaled, w, h, 1))
+            assertFalse(texture.clipped)
             val zoom = read(w, h)
             assertEquals(Color.rgb(12, 17, 20), zoom.getPixel(0, 0))
             assertEquals(Color.GREEN, zoom.getPixel(17, 25))
+            // At half scale the seventh green texel shares a pixel with
+            // the grey background. The sampler must switch back to linear.
+            assertTrue(Color.green(zoom.getPixel(19, 25)) in 158..165)
             assertEquals(Color.YELLOW, zoom.getPixel(16 + 72, 24 + 65))
             assertEquals(Color.rgb(12, 17, 20), zoom.getPixel(w - 1, h - 1))
             zoom.recycle()
@@ -127,7 +144,7 @@ class DesktopGlTest {
             assertPixels(expected)
         }
         context(w, h) { texture ->
-            assertEquals(Upload(true, 6, w * h + 63 + 1 + 39 * 31 + 41 * 9 + w * 2),
+            assertEquals(Upload(true, 7, w * h + 63 + 120 + 1 + 39 * 31 + 41 * 9 + w * 2),
                 texture.draw(scene(), w, h))
             assertPixels(expected)
             // Roll over the bounded replay list, then replace most of the screen.
@@ -144,6 +161,51 @@ class DesktopGlTest {
             assertPixels(image(w, h, Color.RED))
         }
         Log.i("CordiCheck", "GLES pixel match: overlap, skipped frames, zoom, letterbox, resize and EGL recreation")
+    }
+
+    @Test fun redundantPatchesAreDroppedAndCanvasFallbackRetainsEveryVisiblePixel() {
+        val base = image(320, 256, Color.BLACK)
+        val expected = checkNotNull(base.copy(Bitmap.Config.ARGB_8888, true))
+        val canvas = Canvas(expected)
+        val seed = image(15, 18, Color.CYAN)
+        canvas.drawBitmap(seed, 125f, 123f, null)
+        // Start with tiles from the Canvas path, then switch to GPU.
+        var frame = DesktopFrame.full(base).patch(125, 123, seed)
+        val original = frame
+        var recentlyDisplayed = frame.revision
+        repeat(240) { i ->
+            val rect = image(120, 68, Color.rgb(i, 90, 30))
+            canvas.drawBitmap(rect, 10f, 30f, null)
+            frame = frame.append(10, 30, rect)
+            assertEquals(0, frame.copiedPixels)
+            if (i == 235) recentlyDisplayed = frame.revision
+        }
+        var count = 0
+        assertFalse(frame.uploadSince(recentlyDisplayed) { x, y, part ->
+            count++
+            assertEquals(10, x)
+            assertEquals(30, y)
+            assertEquals(120 * 68, part.width * part.height)
+        })
+        assertEquals(1, count)
+        count = 0
+        assertTrue(frame.uploadSince(original.revision) { _, _, _ -> count++ })
+        assertEquals(original.tileCount + 2, count) // base, tiles and one surviving edit
+        context(320, 256) { texture ->
+            texture.draw(DesktopScene(frame, 0f, 0f, 1f, 320, 256), 320, 256)
+            assertPixels(expected)
+            val alpha = Bitmap.createBitmap(13, 79, Bitmap.Config.ARGB_8888).apply {
+                density = Bitmap.DENSITY_NONE
+                eraseColor(0x80ff0000.toInt())
+            }
+            canvas.drawBitmap(alpha, 64f, 70f, null)
+            frame = frame.append(64, 70, alpha)
+            assertEquals(320 * 256, frame.copiedPixels)
+            assertTrue(texture.draw(DesktopScene(frame, 0f, 0f, 1f, 320, 256), 320, 256, 1).rebuilt)
+            assertPixels(expected)
+            assertTrue(expected.sameAs(frame.snapshot().apply { setHasAlpha(false) }))
+        }
+        assertEquals(Color.BLACK, original.snapshot().getPixel(40, 40))
     }
 
     @Test fun subimageVolumeAndOutputAtPhoneAndFullHd() {

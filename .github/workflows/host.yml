@@ -4,6 +4,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      power_soak:
+        description: "Keep the APK's Debian VM running with the display off until the 30-minute timer expires"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -211,7 +216,7 @@ jobs:
           disk-size: 12G
           ram-size: 4096M
           disable-animations: true
-          script: scripts/device-test.sh ${{ matrix.suite }}
+          script: scripts/device-test.sh ${{ matrix.suite }} ${{ inputs.power_soak && 'soak' || 'short' }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:

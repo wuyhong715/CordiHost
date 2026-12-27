@@ -76,6 +76,7 @@ internal class Performance(private val now: () -> Long = { System.nanoTime() }) 
     private val submitUs = Samples()
     private var swaps = 0L
     private var rebuilds = 0L
+    private var clippedSwaps = 0L
     private var uploads = 0L
     private var textureBytes = 0L
     private var fullBytes = 0L
@@ -132,10 +133,11 @@ internal class Performance(private val now: () -> Long = { System.nanoTime() }) 
     // successful swaps contribute to both texture and draw timing.
     @Synchronized fun swapped(
         revision: Long, decodeStarted: Long, rebuilt: Boolean, calls: Int,
-        pixels: Int, area: Int, durationNs: Long
+        pixels: Int, area: Int, durationNs: Long, clipped: Boolean = false
     ) {
         swaps++
         if (rebuilt) rebuilds++
+        if (clipped) clippedSwaps++
         uploads += calls
         textureBytes += pixels * 4L
         if (calls > 0) fullBytes += area * 4L
@@ -151,7 +153,7 @@ internal class Performance(private val now: () -> Long = { System.nanoTime() }) 
             binary, separate, requests, unchanged, frames, displayed, draws.countAfter(now() - 1_000_000_000L),
             patches, imageBytes, copied, equivalent, decodeUs.percentile(50), decodeUs.percentile(95),
             inputs.size, inputs.percentile(50), inputs.percentile(95),
-            TextureStats(path.value, swaps, rebuilds, uploads, textureBytes, fullBytes,
+            TextureStats(path.value, swaps, rebuilds, clippedSwaps, uploads, textureBytes, fullBytes,
                 submitUs.percentile(50), submitUs.percentile(95))
         )
     }
