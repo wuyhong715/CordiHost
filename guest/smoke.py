@@ -25,7 +25,7 @@ command = [
     '-nodefaults', '-display', 'none', '-no-reboot', '-snapshot',
     '-kernel', str(bundle / 'kernel'), '-initrd', str(bundle / 'initrd'),
     '-append', params + ' cordihost.public=1', '-drive', f'file={trial},if=none,format=raw,id=root',
-    '-device', 'virtio-blk-pci,drive=root', '-device', 'virtio-serial-pci',
+    '-device', 'virtio-blk-pci,drive=root', '-device', 'virtio-gpu-pci', '-device', 'virtio-serial-pci',
     '-chardev', 'stdio,id=console,signal=off', '-device', 'virtconsole,chardev=console',
 ]
 started = time.monotonic()
@@ -292,7 +292,8 @@ def verify_workstation():
 try:
     caps = receive(b'CAPS', 240).split()
     assert {b'share-v2', b'public-v1', b'preview-v1', b'agent-v1', b'grow-v1',
-            b'tabs-v1', b'surface-v1', b'document-v1', b'pointer-v2', b'windows-v2'}.issubset(caps)
+            b'tabs-v1', b'surface-v1', b'document-v1', b'pointer-v2', b'windows-v2',
+            b'virtio-gpu-v1'}.issubset(caps)
     assert {b'wire-v2e', b'watch-v1', b'upload-zlib-v1'} <= set(caps)
     assert receive(b'HELLO') == b'debian-13 arm64 v1'
     print('QEMU start to HELLO ms', round((time.monotonic() - started)*1000), flush=True)
@@ -305,6 +306,11 @@ try:
             break
     assert b'guest=cordi,aarch64,32 95!' in output, output
     print('PTY, input, resize, user and architecture passed', flush=True)
+    send(b'IN', b"test -c /dev/dri/card0 && test -e /dev/dri/renderD128 && "
+                 b"test \"$(basename \"$(readlink /sys/class/drm/card0/device/driver)\")\" = virtio_gpu "
+                 b"&& echo VIRTIO-''GPU-2D-PASS\r")
+    expect_output(b'VIRTIO-GPU-2D-PASS')
+    print('virtio-gpu DRM card and render node passed', flush=True)
     second = struct.pack('!I', 2)
     send(b'TABOPEN', second)
     assert receive(b'TABOK') == second

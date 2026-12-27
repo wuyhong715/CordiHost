@@ -61,6 +61,9 @@ internal fun GraphicsControls(host: HostController, state: HostState) {
     if (state.activeGuest && state.preferGles && graphics.driver.isNotEmpty()) {
         Hint("上次绘制 · ${graphics.driver}")
     }
+    if (state.virtioGpuAvailable) {
+        Hint("来宾 virtio-gpu DRM 已连接 · 可供 Linux 图形应用使用")
+    }
     Hint("加速手机端的桌面合成和缩放。Linux 应用内的 3D 渲染仍由来宾处理。画面异常时可随时切换到兼容模式。")
 }
 

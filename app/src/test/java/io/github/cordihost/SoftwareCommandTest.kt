@@ -60,7 +60,7 @@ class SoftwareCommandTest {
         assertEquals("/private/vm/kernel", args.values("-kernel").single())
         assertEquals("/private/vm/initrd", args.values("-initrd").single())
         assertEquals("file=/private/vm/root.img,if=none,format=raw,id=root", args.values("-drive").single())
-        assertEquals(listOf("virtio-blk-pci,drive=root", "virtio-serial-pci", "virtconsole,chardev=console"),
+        assertEquals(listOf("virtio-blk-pci,drive=root", "virtio-gpu-pci", "virtio-serial-pci", "virtconsole,chardev=console"),
             args.values("-device"))
         assertEquals("stdio,id=console,signal=off", args.values("-chardev").single())
     }

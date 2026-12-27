@@ -88,7 +88,15 @@ cp /src/theme.py "$root/tmp/cordi-theme.py"
 chroot "$root" python3 -I /tmp/cordi-theme.py /etc/skel/.icewm/themes/Cordi /usr/local/lib
 cp "$root/etc/skel/.icewm/themes/Cordi/wall.png" "$root/etc/skel/Pictures/青岚.png"
 rm "$root/tmp/cordi-theme.py"
-chroot "$root" useradd -m -s /bin/bash cordi
+# virtio-gpu exposes DRM render/card nodes through the standard render/video
+# groups. Keep the unprivileged desktop user able to use those nodes when the
+# host QEMU supplies a virtio-gpu device, without granting extra capabilities.
+for group in video render; do
+    if ! chroot "$root" getent group "$group" >/dev/null; then
+        chroot "$root" groupadd --system "$group"
+    fi
+done
+chroot "$root" useradd -m -s /bin/bash -G video,render cordi
 echo 'cordi ALL=(ALL) NOPASSWD: ALL' > "$root/etc/sudoers.d/cordi"
 chmod 440 "$root/etc/sudoers.d/cordi"
 echo 'cordihost' > "$root/etc/hostname"
@@ -108,7 +116,7 @@ rm -rf "$root/var/lib/apt/lists/"* "$root/var/cache/apt/archives/"*.deb "$root"/
 # The APK already compresses this file. Use the kernel's fast LZ4 decoder
 # at each boot. mkinitramfs falls back to gzip on kernels without RD_LZ4.
 printf 'MODULES=list\nCOMPRESS=lz4\nBUSYBOX=y\n' > "$root/etc/initramfs-tools/conf.d/cordi"
-printf 'virtio_pci\nvirtio_mmio\nvirtio_blk\nvirtio_console\npci_host_generic\next4\n' >> "$root/etc/initramfs-tools/modules"
+printf 'virtio_pci\nvirtio_mmio\nvirtio_blk\nvirtio_console\nvirtio_gpu\ndrm\ndrm_kms_helper\npci_host_generic\next4\n' >> "$root/etc/initramfs-tools/modules"
 echo 'RESUME=none' > "$root/etc/initramfs-tools/conf.d/resume"
 # Only virtual hardware is present before switch_root. Omit the extra copy
 # of the physical device description database, retaining the rootfs copy,

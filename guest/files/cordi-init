@@ -25,6 +25,13 @@ test -s /etc/machine-id || /usr/bin/dbus-uuidgen > /etc/machine-id
 hostname cordihost
 ip link set lo up
 test -c /dev/hvc0 || modprobe virtio_console
+# The initramfs normally cold-plugs virtio-gpu. Retry after switch_root for
+# images whose udev hand-off did not retain the DRM device nodes.
+modprobe virtio_gpu 2>/dev/null || true
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm trigger --subsystem-match=drm 2>/dev/null || true
+    udevadm settle --timeout=2 2>/dev/null || true
+fi
 : > /etc/resolv.conf
 IFS= read -r cmdline < /proc/cmdline
 case " $cmdline " in

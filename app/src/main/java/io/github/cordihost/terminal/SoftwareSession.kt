@@ -47,7 +47,7 @@ internal fun softwareCommand(
         "-kernel", File(root, "kernel").path, "-initrd", File(root, "initrd").path,
         "-append", if (state.networkMode == NetworkMode.INTERNET) "$params cordihost.public=1" else params,
         "-drive", "file=" + File(root, "root.img").path + ",if=none,format=raw,id=root",
-        "-device", "virtio-blk-pci,drive=root", "-device", "virtio-serial-pci",
+        "-device", "virtio-blk-pci,drive=root", "-device", "virtio-gpu-pci", "-device", "virtio-serial-pci",
         "-chardev", "stdio,id=console,signal=off", "-device", "virtconsole,chardev=console"
     ) + port("frames", frames) + port("replies", replies)
 }

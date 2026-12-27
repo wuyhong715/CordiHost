@@ -60,7 +60,9 @@ CordiHost 把一台 Debian 13 电脑装进 Android。手机竖着用手指操作
 
 「桌面设置」和「环境设置 → 桌面图形」默认使用「GPU 优先」。宿主用独立显示层和 OpenGL ES 纹理合成 Debian 桌面，局部更新只上传变化区域。捏合、平移和适应屏幕可复用纹理。软件模拟与自托管 AVF 共用这一显示路径，已有系统盘也能使用。
 
-如果出现黑屏、驱动异常或耗电增加，可以随时选「兼容模式」使用 Android Canvas。初始化或提交失败时会自动回退。实际渲染器可在桌面设置中查看。SwiftShader 等软件渲染器仍由 CPU 执行。此加速覆盖手机端的应用画面显示，Debian 内仍由 Xvfb 运行桌面，未向来宾提供硬件 OpenGL、Vulkan、计算加速或 GPU 直通。
+如果出现黑屏、驱动异常或耗电增加，可以随时选「兼容模式」使用 Android Canvas。初始化或提交失败时会自动回退。实际渲染器可在桌面设置中查看。SwiftShader 等软件渲染器仍由 CPU 执行。此加速覆盖手机端的应用画面显示，Debian 内仍由 Xvfb 运行桌面。
+
+软件模拟来宾现在还会枚举一个 `virtio-gpu-pci` 设备。系统盘的 initramfs 预加载 `virtio_gpu` DRM 驱动，`cordi` 用户加入 `video` 和 `render` 组。会话能力包含 `virtio-gpu-v1` 时，表示来宾已经出现 virtio DRM card 和 render 节点，性能面板会显示这一状态。这是后续 Linux GPU 加速的 2D 设备闭环，当前桌面仍由 Xvfb 抓图，尚未切换到 Xorg、VirGL、Vulkan 或 GPU 直通。AVF 设备是否提供 virtio-gpu 取决于设备厂商的虚拟机配置。
 
 ### 触屏、键鼠和中文
 

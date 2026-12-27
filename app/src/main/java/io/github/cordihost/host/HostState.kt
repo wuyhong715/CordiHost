@@ -49,6 +49,7 @@ data class HostState(
     val selection: Backend? get() = RuntimePolicy.decide(preference, access, probe.capability)
     val activeGuest: Boolean get() = phase == Phase.ACTIVE && (backend == Backend.AVF || backend == Backend.SOFTWARE)
     val workstation: Boolean get() = activeGuest && "surface-v1" in guestCapabilities
+    val virtioGpuAvailable: Boolean get() = activeGuest && "virtio-gpu-v1" in guestCapabilities
     val desktopDocuments: Boolean get() = workstation && "document-v1" in guestCapabilities
 }
 
