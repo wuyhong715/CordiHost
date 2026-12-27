@@ -3,9 +3,15 @@ package io.github.cordihost
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Canvas
+import io.github.cordihost.host.DesktopFrame
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertTrue
+
+/** Only generate a flat copy for independent pixel assertions and artifacts. */
+internal fun DesktopFrame.snapshot(): Bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    .also { draw(Canvas(it), null) }
 
 /** The empty Thunar frame, the blue Android dock icon and the mountain
  * wallpaper must not satisfy the file-manager readiness check. */

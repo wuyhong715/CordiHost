@@ -15,7 +15,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -36,6 +38,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import io.github.cordihost.host.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 private enum class DesktopSheet { APPS, WINDOWS, SETTINGS, CLIPBOARD }
 
@@ -56,8 +60,12 @@ internal fun DesktopPanel(
     val portrait = config.orientation == Configuration.ORIENTATION_PORTRAIT
     val mode = if (!state.workstation) DesktopMode.STANDARD else selection ?:
         DesktopMode.automatic(config.screenWidthDp, config.screenHeightDp)
-    val frame by host.desktop.collectAsStateWithLifecycle()
-    val ready = frame?.let { mode.matches(it.width, it.height) } == true
+    // Only the geometry selects UI branches. Pixel updates invalidate the
+    // Android view directly; the toolbar, keyboard and dock stay composed.
+    val geometry by remember(host) {
+        host.desktop.map { frame -> frame?.let { it.width to it.height } }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = host.desktop.value?.let { it.width to it.height })
+    val ready = geometry?.let { mode.matches(it.first, it.second) } == true
     var surface by remember { mutableStateOf<DesktopSurface?>(null) }
     var sheet by rememberSaveable(state.runId) { mutableStateOf<DesktopSheet?>(null) }
     var input by rememberSaveable(state.runId) { mutableStateOf(false) }
@@ -65,7 +73,7 @@ internal fun DesktopPanel(
     var opening by rememberSaveable(state.runId) {
         // The first frame can show only wallpaper while IceWM and XTerm
         // are starting. Returning to an empty desktop later is valid.
-        mutableStateOf<String?>(if (state.workstation && frame == null && initialApp == null) "desktop" else null)
+        mutableStateOf<String?>(if (state.workstation && geometry == null && initialApp == null) "desktop" else null)
     }
     var immersive by rememberSaveable(state.runId) { mutableStateOf(false) }
 
@@ -111,14 +119,28 @@ internal fun DesktopPanel(
             host.desktopMode(mode)
             var force = true
             var checks = 0
-            while (isActive) {
-                if (++checks % 60 == 0 && host.desktop.value?.let { !mode.matches(it.width, it.height) } == true) {
-                    host.desktopMode(mode)
-                    force = true
+            try {
+                while (isActive) {
+                    if (++checks % 60 == 0 && host.desktop.value?.let { !mode.matches(it.width, it.height) } == true) {
+                        host.desktopMode(mode)
+                        force = true
+                    }
+                    host.requestFrame(force)
+                    force = false
+                    if (state.workstation) host.awaitNextFrame() else delay(170L)
                 }
-                host.requestFrame(force)
-                force = false
-                delay(if (state.workstation) host.frameDelay() else 170L)
+            } finally {
+                host.desktopHidden()
+            }
+        }
+    }
+    LaunchedEffect(lifecycle, surface, mode, state.workstation, pad) {
+        val view = surface ?: return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            host.desktop.collect { image ->
+                if (image != null && mode.matches(image.width, image.height)) {
+                    view.show(image, state.workstation, pad)
+                }
             }
         }
     }
@@ -176,19 +198,29 @@ internal fun DesktopPanel(
                 }
             }
             Box(Modifier.fillMaxWidth().weight(1f).clipToBounds(), contentAlignment = Alignment.Center) {
-                val current = frame
-                if (current != null && ready) {
+                if (ready) {
                     AndroidView(
                         factory = { DesktopSurface(it, host).also { created -> surface = created } },
                         modifier = Modifier.fillMaxSize().semantics { contentDescription = "Linux 桌面" },
-                        update = { it.show(current, state.workstation, pad) },
                         onRelease = { if (surface === it) surface = null }
                     )
                 } else {
                     // Keep the last image visible through a RandR change.
                     // A passive bitmap cannot send taps to old coordinates.
+                    val current = host.desktop.value
                     if (current != null) {
-                        Image(current.asImageBitmap(), null, Modifier.fillMaxSize(), alpha = .58f)
+                        Canvas(Modifier.fillMaxSize().alpha(.58f)) {
+                            val scale = minOf(size.width / current.width, size.height / current.height)
+                            drawIntoCanvas {
+                                val canvas = it.nativeCanvas
+                                val before = canvas.save()
+                                canvas.translate((size.width - current.width * scale) / 2,
+                                    (size.height - current.height * scale) / 2)
+                                canvas.scale(scale, scale)
+                                current.draw(canvas, null)
+                                canvas.restoreToCount(before)
+                            }
+                        }
                     }
                     Column(Modifier.clip(RoundedCornerShape(14.dp)).background(Console.copy(alpha = .93f))
                         .padding(horizontal = 22.dp, vertical = 16.dp),
@@ -235,7 +267,7 @@ internal fun DesktopPanel(
             DesktopChooser(sheet == DesktopSheet.WINDOWS, host, { open(null) }, ::launch)
         DesktopSheet.CLIPBOARD -> DesktopClipboard(host, state.runId) { open(null) }
         DesktopSheet.SETTINGS -> DesktopSettings(
-            state, mode, selection, pad,
+            host, state, mode, selection, pad,
             select = {
                 selection = it
                 preferences.edit { putString("mode", it?.name) }
@@ -279,7 +311,7 @@ private fun ImmersiveBars(enabled: Boolean) {
 
 @Composable
 private fun DesktopSettings(
-    state: HostState, mode: DesktopMode, selection: DesktopMode?, pad: Boolean,
+    host: HostController, state: HostState, mode: DesktopMode, selection: DesktopMode?, pad: Boolean,
     select: (DesktopMode?) -> Unit, touchpad: (Boolean) -> Unit, fit: () -> Unit,
     zoom: () -> Unit, clipboard: () -> Unit, agent: () -> Unit, refresh: () -> Unit, close: () -> Unit
 ) {
@@ -330,6 +362,7 @@ private fun DesktopSettings(
                         Hint("按住 Ctrl 点选多个文件，按住 Shift 选择连续文件。部分系统快捷键由 Android 处理。")
                     }
                 }
+                PerformancePanel(host)
                 if (state.bridgeAvailable) {
                     OutlinedButton(agent, Modifier.fillMaxWidth()) {
                         Mark(Glyph.Link)

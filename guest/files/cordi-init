@@ -12,7 +12,10 @@ mount -t tmpfs -o mode=1777 tmpfs /tmp
 mount -o remount,rw,noatime /
 # The host can only extend an offline sparse image. Complete the corresponding
 # ext4 expansion here, using the guest kernel's mounted-filesystem resize.
-disk=$(blkid -L cordiroot)
+# Reuse the link resolved by the Debian initramfs if /dev was moved with
+# it. Fall back to label discovery without assuming a virtio disk order.
+disk=/dev/disk/by-label/cordiroot
+test -b "$disk" || disk=$(blkid -L cordiroot)
 if [ -b "$disk" ]; then
     resize2fs "$disk" >/run/cordi-resize.log 2>&1 || touch /run/cordi-resize-failed
 else
@@ -21,14 +24,13 @@ fi
 test -s /etc/machine-id || /usr/bin/dbus-uuidgen > /etc/machine-id
 hostname cordihost
 ip link set lo up
-modprobe virtio_console
+test -c /dev/hvc0 || modprobe virtio_console
 : > /etc/resolv.conf
-case " $(cat /proc/cmdline) " in
+IFS= read -r cmdline < /proc/cmdline
+case " $cmdline " in
     *' cordihost.public=1 '*) /usr/local/sbin/cordi-net || echo "CordiHost virtual NIC unavailable" ;;
 esac
-mkdir -p /run/user/1000
-chown cordi:cordi /run/user/1000
-chmod 700 /run/user/1000
+install -d -o cordi -g cordi -m 700 /run/user/1000
 # Keep tty logging separate from the framed data channel after bootstrap.
 echo 1 > /proc/sys/kernel/printk
 /usr/bin/tini -s -- /usr/bin/python3 -I /usr/local/sbin/cordi-bridge

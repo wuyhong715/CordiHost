@@ -19,6 +19,7 @@ import io.github.cordihost.terminal.ConsoleCodec
 import io.github.cordihost.terminal.GuestSession
 import io.github.cordihost.terminal.GuestNetwork
 import io.github.cordihost.terminal.LocalSession
+import io.github.cordihost.terminal.Packet
 import io.github.cordihost.terminal.Session
 import io.github.cordihost.terminal.SharedFile
 import io.github.cordihost.terminal.SoftwareSession
@@ -27,6 +28,8 @@ import io.github.cordihost.terminal.TerminalTabs
 import io.github.cordihost.terminal.WorkspaceFiles
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,7 +83,8 @@ class HostController(
     private val display = DesktopLink({ session?.send(it) == true }) { message ->
         current.update { if (it.desktopError == message) it else it.copy(desktopError = message) }
     }
-    val desktop = display.image
+    internal val desktop = display.image
+    internal val performance get() = display.performance
     internal val windows = display.windows
     @Volatile private var network: GuestNetwork? = null
     private var serviceStarting: CompletableDeferred<Unit>? = null
@@ -425,6 +429,14 @@ class HostController(
 
     private suspend fun runOne(backend: Backend): String? {
         val parent = currentCoroutineContext().job
+        val meter = Performance()
+        display.performance = meter
+        // A large JPEG must not hold up network ACKs, PTY reads, or file
+        // transfers. The normal protocol only permits one outstanding frame.
+        val frames = Channel<Packet>(2)
+        val decoder = CoroutineScope(currentCoroutineContext()).launch(Dispatchers.Default) {
+            for (packet in frames) display.receive(packet)
+        }
         val endpoint = AgentEndpoint(parent, agent.protocol(current.value.runId)) { session?.send(it) == true }
         var opened = false
         var shutdown = false
@@ -468,6 +480,7 @@ class HostController(
                         if (opened) return@run
                         if (target.guest) check(packet.type == "HELLO" && packet.text() == "debian-13 arm64 v1")
                         opened = true
+                        meter.ready()
                         if (target.guest) {
                             val modern = "public-v1" in current.value.guestCapabilities
                             val mode = current.value.networkMode
@@ -501,7 +514,9 @@ class HostController(
                             else it.copy(progress = "部署 Debian  ·  $percent%", installPercent = percent)
                         }
                     }
+                    "WIREOK" -> if (target.guest) meter.wire(packet.text() == "v2 display")
                     "BOOT" -> if (!opened) current.update {
+                        meter.booting()
                         if (it.phase == Phase.STOPPING) it else it.copy(
                             phase = Phase.BOOTING, installPercent = null,
                             progress = if (it.software) "正在启动 Debian" else "等待 Debian 启动",
@@ -511,7 +526,10 @@ class HostController(
                     }
                     "OUT", "TABOK", "TABOUT", "TABEND", "TABFAIL", "TABWARN" ->
                         if (opened) terminals.receive(packet)
-                    "JPEG", "PATCH", "ERROR", "DESKERR", "WINDOWS", "CLIP" ->
+                    "JPEG", "PATCH", "ERROR" ->
+                        if (target.guest && session === target && current.value.activeGuest &&
+                            !frames.trySend(packet).isSuccess) display.resync()
+                    "DESKERR", "WINDOWS", "CLIP" ->
                         if (target.guest && opened) display.receive(packet)
                     "FAIL" -> failure = packet.text().take(480)
                     "BYE" -> shutdown = true
@@ -532,6 +550,8 @@ class HostController(
             reason ?: e.describe()
         } finally {
             timeout?.cancel()
+            frames.close()
+            decoder.cancelAndJoin()
             agent.cancel()
             endpoint.close()
             network?.close()
@@ -570,10 +590,12 @@ class HostController(
 
     fun requestFrame(force: Boolean) {
         val state = current.value
-        if (foreground && state.activeGuest) display.requestFrame(force, state.workstation)
+        if (foreground && state.activeGuest) display.requestFrame(force, state.workstation,
+            state.workstation && "watch-v1" in state.guestCapabilities)
     }
 
-    internal fun frameDelay(): Long = display.interval(current.value.software)
+    internal suspend fun awaitNextFrame() = display.awaitNext(current.value.software)
+    internal fun desktopHidden() = display.hidden()
 
     fun desktopInput(command: String) {
         if (!foreground || !current.value.activeGuest || command.length !in 1..96) return

@@ -20,25 +20,31 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 abstract class Session(val guest: Boolean) : Closeable {
     internal abstract val files: WorkspaceFiles?
     private val queue = Channel<ByteArray>(256)
+    private val inputs = if (guest) Channel<ByteArray>(128) else null
     private val closed = AtomicBoolean()
     protected abstract val output: OutputStream
     protected abstract fun receive(consume: (Packet) -> Unit)
     protected abstract fun disconnect()
 
-    fun send(data: ByteArray) = queue.trySend(data).isSuccess
+    private fun lane(data: ByteArray) =
+        if (inputs != null && ConsoleCodec.interactive(data)) inputs else queue
+
+    fun send(data: ByteArray) = lane(data).trySend(data).isSuccess
+    protected open fun encode(data: ByteArray) = data
     internal open fun anotherLocalPty(): Session = error("此会话不提供本机终端")
 
     /** Bulk streams can suspend while the console drains. Do not block the
      * UI or the incoming console reader, which also processes flow control. */
     internal suspend fun enqueue(data: ByteArray): Boolean = try {
         withTimeoutOrNull(60000) {
-            queue.send(data)
+            lane(data).send(data)
             true
         } == true
     } catch (_: ClosedSendChannelException) {
@@ -49,8 +55,10 @@ abstract class Session(val guest: Boolean) : Closeable {
     }
     fun keys(bytes: ByteArray): Boolean {
         for (offset in bytes.indices step ConsoleCodec.MAX_CHUNK) {
-            val data = bytes.copyOfRange(offset, minOf(offset + ConsoleCodec.MAX_CHUNK, bytes.size))
-            if (!send(if (guest) ConsoleCodec.guest("IN", data) else ConsoleCodec.local(data))) return false
+            val count = minOf(ConsoleCodec.MAX_CHUNK, bytes.size - offset)
+            val data = if (guest) ConsoleCodec.guest("IN", bytes.copyOfRange(offset, offset + count))
+                else ConsoleCodec.local(bytes, offset, count)
+            if (!send(data)) return false
         }
         return true
     }
@@ -59,8 +67,18 @@ abstract class Session(val guest: Boolean) : Closeable {
         coroutineScope {
             val writer = launch {
                 try {
-                    for (bytes in queue) {
-                        output.write(bytes)
+                    // select is biased. Reserve room for keyboard, mouse and
+                    // frame requests even if a download saturates the queue.
+                    // Every eighth input lets pending bulk traffic run first.
+                    var burst = 0
+                    while (true) {
+                        val preferBulk = burst >= 8
+                        val bytes = if (inputs == null) queue.receive() else select {
+                            if (preferBulk) queue.onReceive { burst = 0; it }
+                            inputs.onReceive { burst = minOf(burst + 1, 8); it }
+                            if (!preferBulk) queue.onReceive { burst = 0; it }
+                        }
+                        output.write(encode(bytes))
                         output.flush()
                     }
                 } catch (_: java.io.IOException) {
@@ -78,6 +96,7 @@ abstract class Session(val guest: Boolean) : Closeable {
 
     final override fun close() {
         if (closed.compareAndSet(false, true)) {
+            inputs?.cancel()
             queue.cancel()
             disconnect()
         }
@@ -85,15 +104,29 @@ abstract class Session(val guest: Boolean) : Closeable {
 }
 
 abstract class LinuxSession : Session(true) {
+    @Volatile private var binary = false
+    private var offered = false
+    protected open fun openDisplay(consume: (Packet) -> Unit): Boolean = false
+    final override fun encode(data: ByteArray) = if (binary) data else ConsoleCodec.legacy(data)
+
     internal final override var files: GuestFiles? = null
         private set
     protected fun readConsole(input: java.io.InputStream, consume: (Packet) -> Unit) = ConsoleCodec.read(input) { packet ->
         when (packet.type) {
             "CAPS" -> {
                 val caps = packet.text().split(' ')
+                if (!offered && "wire-v2" in caps) {
+                    offered = true
+                    val option = if ("display-port-v1" in caps && openDisplay(consume)) "v2 display" else "v2"
+                    send(ConsoleCodec.guest("WIRE", option.toByteArray()))
+                }
                 if (files == null && ("share-v1" in caps || "share-v2" in caps)) {
                     files = GuestFiles("share-v2" in caps, ::send, ::enqueue)
                 }
+                consume(packet)
+            }
+            "WIREOK" -> if (offered && packet.text() in setOf("v2", "v2 display")) {
+                binary = true
                 consume(packet)
             }
             "FOK", "FERR" -> files?.receive(packet)
@@ -150,17 +183,7 @@ private class LocalEnvironment(context: Context, socketName: String) {
         val pty = File(native, "libcordipty.so")
         val toolbox = File(native, "libbusybox.so")
         check(pty.canExecute()) { "当前安装包缺少对应架构的 PTY" }
-        val available = runCatching {
-            val probe = ProcessBuilder(pty.path, toolbox.path, "--list").apply {
-                environment()["LD_LIBRARY_PATH"] = native.path
-            }.start()
-            try {
-                if (!probe.waitFor(5, java.util.concurrent.TimeUnit.SECONDS) || probe.exitValue() != 0) emptySet()
-                else probe.inputStream.bufferedReader().use { it.readLines().toSet() }
-            } finally {
-                if (probe.isAlive) probe.destroyForcibly()
-            }
-        }.getOrDefault(emptySet())
+        val available = applets(pty, toolbox, native)
         val busybox = "ash" in available
         shellName = if (busybox) "BusyBox" else "Android Shell"
         val executable = if (busybox) toolbox.path else "/system/bin/sh"
@@ -223,6 +246,28 @@ private class LocalEnvironment(context: Context, socketName: String) {
     }
 
     private companion object {
+        // These executables are read-only APK contents. Cache only a
+        // successful probe in this process. HOME links and the trust bundle
+        // are writable, so every new workspace must still prepare them.
+        private var installed: Pair<File, Set<String>>? = null
+
+        @Synchronized private fun applets(pty: File, toolbox: File, native: File): Set<String> {
+            installed?.let { (directory, names) -> if (directory == native) return names }
+            val available = runCatching {
+                val probe = ProcessBuilder(pty.path, toolbox.path, "--list").apply {
+                    environment()["LD_LIBRARY_PATH"] = native.path
+                }.start()
+                try {
+                    if (!probe.waitFor(5, java.util.concurrent.TimeUnit.SECONDS) || probe.exitValue() != 0) emptySet()
+                    else probe.inputStream.bufferedReader().use { it.readLines().toSet() }
+                } finally {
+                    if (probe.isAlive) probe.destroyForcibly()
+                }
+            }.getOrDefault(emptySet())
+            if ("ash" in available) installed = native to available
+            return available
+        }
+
         const val APPLETS = "busybox ash sh awk basename bc bzip2 bunzip2 cal cat chmod clear cmp " +
             "cp cut date dd df diff dirname du echo env expand expr false find fold grep gzip gunzip head " +
             "hexdump id less ln ls md5sum mkdir mktemp more mv od paste patch printf ps pwd readlink realpath " +

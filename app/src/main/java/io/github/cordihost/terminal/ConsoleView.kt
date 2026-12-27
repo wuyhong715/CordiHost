@@ -3,6 +3,7 @@ package io.github.cordihost.terminal
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.view.KeyEvent
 import android.view.ViewGroup
@@ -11,12 +12,15 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import io.github.cordihost.host.HostController
 import java.io.ByteArrayInputStream
 import java.util.Base64
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import org.json.JSONObject
 
 /** Only the packaged, offline terminal page can send input to this session. */
@@ -24,9 +28,9 @@ import org.json.JSONObject
 class ConsoleView(
     context: Context, private val host: HostController, private val history: TerminalHistory = host.terminal
 ) : WebView(context) {
-    private var cursor = 0L
-    private var ready = false
-    private var writing = false
+    private class Page(val reply: JavaScriptReplyProxy, val output: TerminalOutput)
+    private val page = MutableStateFlow<Page?>(null)
+    private var released = false
 
     init {
         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -42,6 +46,10 @@ class ConsoleView(
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
             .build()
         webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                page.value = null
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
@@ -54,15 +62,21 @@ class ConsoleView(
             }
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            WebViewCompat.addWebMessageListener(this, "CordiConsole", setOf(ORIGIN)) { _, message, origin, mainFrame, _ ->
-                if (mainFrame && origin.scheme == "https" && origin.host == WebViewAssetLoader.DEFAULT_DOMAIN) {
+            WebViewCompat.addWebMessageListener(this, "CordiConsole", setOf(ORIGIN)) { _, message, origin, mainFrame, reply ->
+                if (!released && mainFrame && origin.scheme == "https" && origin.host == WebViewAssetLoader.DEFAULT_DOMAIN) {
                     runCatching {
                         val raw = message.data ?: return@runCatching
                         if (raw.length > 131072) return@runCatching
                         val json = JSONObject(raw)
-                        when (json.getString("type")) {
+                        val type = json.getString("type")
+                        val current = page.value
+                        // Only accept replies from the same document. A new
+                        // document replays its own history from the beginning.
+                        if (type != "ready" && current?.reply !== reply) return@runCatching
+                        when (type) {
                             "ready" -> {
-                                ready = true
+                                if (current?.reply === reply) return@runCatching
+                                page.value = Page(reply, TerminalOutput(history))
                                 if (resources.configuration.keyboard == Configuration.KEYBOARD_QWERTY &&
                                     resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO &&
                                     history === host.terminal && isAttachedToWindow) {
@@ -70,6 +84,7 @@ class ConsoleView(
                                     evaluateJavascript("window.focusInput()", null)
                                 }
                             }
+                            "written" -> current?.output?.acknowledge(json.getLong("data"))
                             "input" -> host.keys(json.getString("data"), history)
                             "size" -> json.getJSONArray("data").let { host.resize(it.getInt(0), it.getInt(1), history) }
                             else -> Unit
@@ -84,15 +99,27 @@ class ConsoleView(
         }
     }
 
-    fun pump() {
-        if (!ready || writing) return
-        val (next, data) = history.after(cursor) ?: return
-        val b64 = Base64.getEncoder().encodeToString(data)
-        writing = true
-        evaluateJavascript("window.output('$b64')") {
-            cursor = next
-            writing = false
+    /** Called only from the resumed view. No timer, and at most one
+     * outstanding 32 KiB output block, including while replaying a tab. */
+    internal suspend fun renderOutput() {
+        page.collectLatest { current ->
+            if (current == null) return@collectLatest
+            while (true) {
+                val bytes = current.output.next()
+                if (current !== page.value) return@collectLatest
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)) {
+                    current.reply.postMessage(bytes)
+                } else if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                    current.reply.postMessage(Base64.getEncoder().encodeToString(bytes))
+                }
+            }
         }
+    }
+
+    internal fun release() {
+        released = true
+        page.value = null
+        destroy()
     }
 
     fun keyboard() {

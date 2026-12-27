@@ -467,6 +467,7 @@ private fun Details(
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             VmResources(state, host::memory, host::diskSize, host::cpu, host::networkMode, wipe, host::networkUsage)
+            if (state.activeGuest) PerformancePanel(host)
             PreviewSection(state, host::addPreview, host::removePreview)
             Prerequisites(state, host, allowRoot)
             NotificationPreferences()
@@ -495,7 +496,7 @@ private fun Details(
                     }, fontFamily = FontFamily.Monospace, color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
                 }
             }
-            Text("CordiHost  0.3.0", fontSize = 13.sp, color = Muted, modifier = Modifier.padding(bottom = 24.dp))
+            Text("CordiHost  0.4.0", fontSize = 13.sp, color = Muted, modifier = Modifier.padding(bottom = 24.dp))
         }
     }
 }

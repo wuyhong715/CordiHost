@@ -311,6 +311,11 @@ internal class DesktopChecks(
         compose.onNodeWithText("触控板").performClick()
         compose.onNodeWithText("触控板").assertIsSelected()
         captureRenderedScreen("desktop-settings.png")
+        compose.onNodeWithText("性能统计").performScrollTo().performClick()
+        val timing = compose.onNodeWithText("解码与合成", substring = true)
+        timing.performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("二进制传输 · 共享控制台").performScrollTo().assertIsDisplayed()
+        captureRenderedScreen("desktop-performance.png")
         compose.onNodeWithText("完成").performClick()
         surface().performTouchInput { swipe(center, center + Offset(64f, 70f), 500L) }
         button("桌面设置")
@@ -325,13 +330,13 @@ internal class DesktopChecks(
         compose.onNode(hasText("文件") and hasAnyAncestor(isDialog())).performClick()
         window("Thunar")
         until("painted folder icons") {
-            host.desktop.value?.let(::visibleFolders) == true
+            host.desktop.value?.snapshot()?.let(::visibleFolders) == true
         }
         captureRenderedScreen("desktop-files.png", ::visibleFolders)
         compose.onNodeWithText("图片").performClick()
         window("Ristretto")
         until("painted photo and thumbnail") {
-            host.desktop.value?.let { !visibleFolders(it) &&
+            host.desktop.value?.snapshot()?.let { !visibleFolders(it) &&
                 colors(it) { r, g, b -> g - r > 25 && g > 65 && b > 70 } > 3600 &&
                 pixels(it, 8, 111, 52, 75) { r, g, b -> g-r > 25 && g in 60..180 && b > 60 } > 650 } == true
         }
@@ -339,7 +344,7 @@ internal class DesktopChecks(
         compose.onNodeWithText("软件中心").performClick()
         window("CordiSoftware")
         until("software center buttons") {
-            host.desktop.value?.let { colors(it) { r, g, b -> g > 200 && b in 150..225 && r in 85..170 && g-r > 65 } > 125 } == true
+            host.desktop.value?.snapshot()?.let { colors(it) { r, g, b -> g > 200 && b in 150..225 && r in 85..170 && g-r > 65 } > 125 } == true
         }
         captureRenderedScreen("desktop-software.png") { bitmap ->
             colors(bitmap) { r, g, b -> g > 200 && b in 150..225 && r in 85..170 && g-r > 65 } > 105
@@ -362,7 +367,7 @@ internal class DesktopChecks(
         fun filled(bitmap: Bitmap) = colors(bitmap) { r, g, b ->
             r in 42..49 && g in 42..49 && b in 42..49
         } > 18000
-        until("maximized editor body") { host.desktop.value?.let(::filled) == true }
+        until("maximized editor body") { host.desktop.value?.snapshot()?.let(::filled) == true }
         repaint()
         captureRenderedScreen("desktop-maximized.png", ::filled)
         button("切换窗口")
@@ -428,6 +433,10 @@ internal class DesktopChecks(
                     }
                     if (text.contains("SOFTWARE-OK")) {
                         assertTrue(acknowledged)
+                        if (action == "install" && name == "geany") {
+                            assertTrue("Expected to reuse the verified APT index", text.contains("复用已验证的本地索引"))
+                            Log.i("CordiCheck", "Reused the APT index for Geany")
+                        }
                         Log.i("CordiCheck", "Debian package transaction $action $name passed")
                         return
                     }
@@ -452,7 +461,7 @@ internal class DesktopChecks(
         compose.runOnUiThread { assertTrue(host.sendDesktopText("geany", false)) }
         fun mint(r: Int, g: Int, b: Int) = g > 200 && b in 150..225 && r in 85..170 && g-r > 65
         until("filtered software center with the Geany launch button", 45000) {
-            val bitmap = host.desktop.value ?: return@until false
+            val bitmap = host.desktop.value?.snapshot() ?: return@until false
             if (bitmap.width != 720 || bitmap.height != 1200) return@until false
             // The installed application's mint Open button is immediately
             // left of Remove. On a fresh installation this column is empty.
@@ -465,7 +474,7 @@ internal class DesktopChecks(
         key(KeyEvent.KEYCODE_ENTER)
         val editor = window("Geany")
         until("Geany replaces the catalogue") {
-            host.desktop.value?.let { pixels(it, 453, 355, 110, 480, ::mint) < 500 } == true
+            host.desktop.value?.snapshot()?.let { pixels(it, 453, 355, 110, 480, ::mint) < 500 } == true
         }
         // Use short ASCII keystrokes. Unlike IME paste, they cannot put the
         // expected answer onto the clipboard before Geany copies it back.

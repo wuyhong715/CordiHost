@@ -84,3 +84,67 @@ class DisplayTest(unittest.TestCase):
         script = (Path(__file__).parent/'files/cordi-app').read_text()
         for program in desktop.APPS:
             self.assertIn(program+')', script)
+
+
+class DamageWatchTest(unittest.TestCase):
+    def test_input_and_hiding_interrupt_an_idle_watch(self):
+        import os
+        import threading
+        output = queue.Queue()
+        d = desktop.Desktop(lambda tag, data: output.put((tag, data)))
+        readfd, writefd = os.pipe()
+        try:
+            d.display = Mock()
+            d.display.fileno.return_value = readfd
+            d.display.pending_events.return_value = 0
+            d.painted = True
+            d.open = Mock()
+            received = threading.Event()
+            def hold(_):
+                d.watch_until = desktop.time.monotonic() + 30
+                received.set()
+            d.frame = hold
+            d.input = lambda data: d.emit(b'INPUT', data)
+            self.assertTrue(d.handle(b'FRAME', b'watch'))
+            self.assertTrue(received.wait(2))
+            self.assertTrue(d.handle(b'X', b'key a'))
+            self.assertEqual(output.get(timeout=2), (b'INPUT', b'key a'))
+            self.assertTrue(d.handle(b'UNWATCH', b''))
+            self.assertEqual(output.get(timeout=2), (b'JPEG', b''))
+            self.assertIsNone(d.watch_until)
+        finally:
+            d.close()
+            os.close(readfd)
+            os.close(writefd)
+        self.assertFalse(d.thread.is_alive())
+
+    def test_damage_fd_wakes_without_a_second_frame_request(self):
+        import os
+        import threading
+        output = queue.Queue()
+        d = desktop.Desktop(lambda tag, data: output.put((tag, data)))
+        readfd, writefd = os.pipe()
+        try:
+            d.display = Mock()
+            d.display.fileno.return_value = readfd
+            d.display.pending_events.return_value = 0
+            d.painted = True
+            d.open = Mock()
+            waiting = threading.Event()
+            def watch(_):
+                if not waiting.is_set():
+                    d.watch_until = desktop.time.monotonic() + 30
+                    waiting.set()
+                else:
+                    d.watch_until = None
+                    d.emit(b'PATCH', os.read(readfd, 1))
+            d.frame = watch
+            d.handle(b'FRAME', b'watch')
+            self.assertTrue(waiting.wait(2))
+            os.write(writefd, b'X')
+            self.assertEqual(output.get(timeout=2), (b'PATCH', b'X'))
+        finally:
+            d.close()
+            os.close(readfd)
+            os.close(writefd)
+        self.assertFalse(d.thread.is_alive())

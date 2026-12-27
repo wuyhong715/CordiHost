@@ -39,7 +39,6 @@ import io.github.cordihost.host.*
 import io.github.cordihost.terminal.ConsoleView
 import io.github.cordihost.terminal.TerminalTabsState
 import io.github.cordihost.terminal.terminalShortcut
-import kotlinx.coroutines.delay
 
 @Composable
 internal fun TerminalPanel(
@@ -104,15 +103,12 @@ internal fun TerminalPanel(
                 AndroidView(
                     factory = { ConsoleView(it, host, history).also { view -> console = view } },
                     modifier = Modifier.fillMaxWidth().weight(1f).semantics { contentDescription = "终端视图" },
-                    onRelease = { console = null; it.destroy() }
+                    onRelease = { console = null; it.release() }
                 )
                 LaunchedEffect(lifecycle, console) {
                     val view = console ?: return@LaunchedEffect
                     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                        while (true) {
-                            view.pump()
-                            delay(24)
-                        }
+                        view.renderOutput()
                     }
                 }
             }

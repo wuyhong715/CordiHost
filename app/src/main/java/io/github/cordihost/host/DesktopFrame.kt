@@ -1,0 +1,104 @@
+package io.github.cordihost.host
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * The base texture and published tiles are never mutated or recycled. Android
+ * can still be rendering a previous frame after the next one has arrived.
+ * A frame is self contained, so the UI can skip intermediate presentations
+ * without losing any of the patches applied by the decoder.
+ */
+internal class DesktopFrame private constructor(
+    private val base: Bitmap,
+    private val tiles: Array<Tile?>,
+    val copiedPixels: Int,
+    val decodeStarted: Long
+) {
+    val revision = revisions.incrementAndGet()
+    val width = base.width
+    val height = base.height
+    private val columns = TileGrid.count(width)
+    internal val tileCount get() = tiles.count { it != null }
+
+    private class Tile(val clip: Rect, val x: Int, val y: Int, val pixels: Bitmap)
+
+    /** The caller supplies the viewport transform. The 1 px apron lets the GPU
+     * filter adjacent tiles at fractional scales without sampling a seam. */
+    fun draw(canvas: Canvas, paint: Paint?) {
+        canvas.drawBitmap(base, 0f, 0f, paint)
+        for (tile in tiles) {
+            if (tile == null) continue
+            val save = canvas.save()
+            canvas.clipRect(tile.clip)
+            canvas.drawBitmap(tile.pixels, tile.x.toFloat(), tile.y.toFloat(), paint)
+            canvas.restoreToCount(save)
+        }
+    }
+
+    fun patch(left: Int, top: Int, image: Bitmap, started: Long = System.nanoTime()): DesktopFrame {
+        require(left in 0 until width && top in 0 until height &&
+            image.width <= width - left && image.height <= height - top)
+        image.density = Bitmap.DENSITY_NONE
+        val area = image.width * image.height
+        // For a large repaint a single blit is cheaper than creating dozens
+        // of new textures. Never keep a chain of old frames or patch images.
+        if (area * 2 >= width * height) {
+            val merged = bitmap(width, height)
+            val canvas = Canvas(merged)
+            draw(canvas, null)
+            canvas.drawBitmap(image, left.toFloat(), top.toFloat(), null)
+            return DesktopFrame(merged, arrayOfNulls(tiles.size), width * height, started)
+        }
+        val next = tiles.copyOf()
+        var copied = 0
+        TileGrid.forPatch(width, height, left, top, image.width, image.height) { col, row ->
+            val slot = row * columns + col
+            val prior = tiles[slot]
+            val x = col * TileGrid.SIZE
+            val y = row * TileGrid.SIZE
+            val clip = prior?.clip ?: Rect(x, y, minOf(x + TileGrid.SIZE, width), minOf(y + TileGrid.SIZE, height))
+            val originX = maxOf(x - 1, 0)
+            val originY = maxOf(y - 1, 0)
+            val w = minOf(clip.right + 1, width) - originX
+            val h = minOf(clip.bottom + 1, height) - originY
+            val part = bitmap(w, h)
+            copied += w * h
+            val canvas = Canvas(part)
+            if (prior != null) canvas.drawBitmap(prior.pixels, 0f, 0f, null)
+            else canvas.drawBitmap(base, -originX.toFloat(), -originY.toFloat(), null)
+            canvas.drawBitmap(image, (left - originX).toFloat(), (top - originY).toFloat(), null)
+            next[slot] = Tile(clip, originX, originY, part)
+        }
+        return DesktopFrame(base, next, copied, started)
+    }
+
+    companion object {
+        private val revisions = AtomicLong()
+        private fun bitmap(w: Int, h: Int) = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            .apply { density = Bitmap.DENSITY_NONE }
+
+        fun full(image: Bitmap, started: Long = System.nanoTime()): DesktopFrame {
+            image.density = Bitmap.DENSITY_NONE
+            return DesktopFrame(image, arrayOfNulls(TileGrid.count(image.width) * TileGrid.count(image.height)),
+                0, started)
+        }
+    }
+}
+
+internal object TileGrid {
+    const val SIZE = 128
+    fun count(length: Int) = (length + SIZE - 1) / SIZE
+
+    inline fun forPatch(width: Int, height: Int, x: Int, y: Int, w: Int, h: Int, visit: (Int, Int) -> Unit) {
+        // Include the neighbouring tile whenever its filter apron changes.
+        val endX = minOf(x + w, width - 1) / SIZE
+        val endY = minOf(y + h, height - 1) / SIZE
+        for (row in maxOf(y - 1, 0) / SIZE..endY) {
+            for (col in maxOf(x - 1, 0) / SIZE..endX) visit(col, row)
+        }
+    }
+}

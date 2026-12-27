@@ -1,8 +1,6 @@
 package io.github.cordihost.host
 
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.os.SystemClock
 import io.github.cordihost.terminal.ConsoleCodec
 import io.github.cordihost.terminal.Packet
@@ -13,6 +11,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
@@ -109,20 +109,23 @@ internal data class PatchBounds(val mode: DesktopMode, val left: Int, val top: I
     }
 }
 
-/** Only a visible desktop pulls frames. Decode on the session's IO reader,
- * in packet order. Neither a screen bitmap nor the clipboard is persisted. */
+/** Visible desktops grant one frame at a time. The decoder applies each
+ * accepted patch in order before the next credit is issued. */
 internal class DesktopLink(
     private val send: (ByteArray) -> Boolean,
     private val error: (String?) -> Unit
 ) {
-    private val picture = MutableStateFlow<Bitmap?>(null)
+    private val picture = MutableStateFlow<DesktopFrame?>(null)
     val image = picture.asStateFlow()
     private val clients = MutableStateFlow<List<DesktopWindow>>(emptyList())
     val windows = clients.asStateFlow()
-    private var frameAt = 0L
+    @Volatile var performance = Performance()
+    @Volatile private var frameAt = 0L
+    @Volatile private var watching = false
+    private val completed = Channel<Unit>(Channel.CONFLATED)
     private var windowsAt = 0L
     private val listing = AtomicBoolean()
-    private var differential = false
+    @Volatile private var differential = false
     private val waiting = AtomicBoolean()
     private val needsFull = AtomicBoolean(true)
     private val unchanged = AtomicInteger()
@@ -134,8 +137,10 @@ internal class DesktopLink(
         pending.getAndSet(null)?.result?.complete(null)
     }
 
-    fun reset() {
+    @Synchronized fun reset() {
         cancelClipboard()
+        watching = false
+        completed.trySend(Unit)
         picture.value = null
         clients.value = emptyList()
         listing.set(false)
@@ -155,33 +160,61 @@ internal class DesktopLink(
         if (!input("WINDOWS")) listing.set(false)
     }
 
-    fun requestFrame(force: Boolean, modern: Boolean) {
+    /** Wait for damage or a bounded heartbeat. Never poll a busy decoder.
+     * A missed frame is recovered as a full image after the watchdog. */
+    suspend fun awaitNext(software: Boolean) {
+        if (!watching) {
+            delay(interval(software))
+            return
+        }
+        val issued = frameAt
+        while (waiting.get()) {
+            val remaining = issued + 12000 - SystemClock.elapsedRealtime()
+            if (remaining <= 0 || withTimeoutOrNull(remaining) { completed.receive() } == null) break
+        }
+        val minimum = if (software) 66L else 33L
+        delay((issued + minimum - SystemClock.elapsedRealtime()).coerceAtLeast(1))
+    }
+
+    fun hidden() {
+        performance.hidden()
+        if (watching && waiting.get()) send(ConsoleCodec.guest("UNWATCH"))
+    }
+
+    @Synchronized fun requestFrame(force: Boolean, modern: Boolean, watch: Boolean = false) {
         val now = SystemClock.elapsedRealtime()
         differential = modern
+        watching = watch
         if (force) {
             needsFull.set(true)
             unchanged.set(0)
         }
-        if (waiting.get() && now - frameAt < 12000) return
+        if (waiting.get() && now - frameAt < 12000) {
+            if (force && watch) send(ConsoleCodec.guest("UNWATCH"))
+            return
+        }
         if (waiting.getAndSet(true)) needsFull.set(true)
         frameAt = now
         val option = when {
             needsFull.getAndSet(false) || picture.value == null -> "force"
+            watch -> "watch"
             modern -> "diff"
             else -> ""
         }
         if (!send(ConsoleCodec.guest("FRAME", option.toByteArray()))) {
             waiting.set(false)
             needsFull.set(true)
-        }
+        } else performance.requested()
     }
 
     fun input(kind: String, arg: String = ""): Boolean {
         val sent = send(ConsoleCodec.guest(kind, arg.toByteArray()))
         if (!sent && !arg.startsWith("move ")) error("桌面通道繁忙，请重试")
+        if (sent && (kind == "TEXT" || kind == "SUBMIT" ||
+                kind == "X" && arg != "reset" && !arg.startsWith("move "))) performance.input()
         // If polling has slowed down, enqueue a fresh sample behind the
         // first user input. Subsequent moves still share one in-flight frame.
-        if (sent && kind != "WINDOWS" && arg != "reset" && kind != "VIEW" &&
+        if (!watching && sent && kind != "WINDOWS" && arg != "reset" && kind != "VIEW" &&
             unchanged.getAndSet(0) >= 10 && picture.value != null) {
             requestFrame(force = false, modern = differential)
         }
@@ -226,20 +259,33 @@ internal class DesktopLink(
                     needsFull.set(true)
                     error(packet.text().take(160))
                 } else if (body.isNotEmpty()) {
-                    picture.value = decode(body, packet.type == "PATCH")
+                    val started = System.nanoTime()
+                    val patch = packet.type == "PATCH"
+                    val result = decode(body, patch, started)
+                    performance.decoded(body.size, System.nanoTime() - started, patch,
+                        result.copiedPixels, result.width * result.height)
+                    picture.value = result
                     unchanged.set(0)
                     if (packet.type == "JPEG") error(null)
-                } else unchanged.incrementAndGet()
+                } else {
+                    unchanged.incrementAndGet()
+                    performance.idle()
+                }
             } catch (_: Exception) {
                 needsFull.set(true)
                 error("画面不完整，正在请求完整帧")
             } finally {
                 waiting.set(false)
+                completed.trySend(Unit)
             }
         }
     }
 
-    private fun decode(data: ByteArray, patch: Boolean): Bitmap {
+    fun resync() {
+        needsFull.set(true)
+    }
+
+    private fun decode(data: ByteArray, patch: Boolean, started: Long): DesktopFrame {
         val bounds = if (patch) PatchBounds.parse(data) else null
         val offset = if (patch) 8 else 0
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -253,11 +299,11 @@ internal class DesktopLink(
             require(bounds.fits(options.outWidth, options.outHeight))
         }
         val decoded = requireNotNull(BitmapFactory.decodeByteArray(data, offset, data.size - offset))
-        if (bounds == null) return decoded
-        // The renderer may still own the previous image. Never mutate it in place.
-        val next = requireNotNull(requireNotNull(previous).copy(Bitmap.Config.ARGB_8888, true))
-        Canvas(next).drawBitmap(decoded, bounds.left.toFloat(), bounds.top.toFloat(), null)
-        decoded.recycle()
-        return next
+        if (bounds == null) return DesktopFrame.full(decoded, started)
+        return try {
+            requireNotNull(previous).patch(bounds.left, bounds.top, decoded, started)
+        } finally {
+            decoded.recycle()
+        }
     }
 }

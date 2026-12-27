@@ -28,6 +28,7 @@ command = [
     '-device', 'virtio-blk-pci,drive=root', '-device', 'virtio-serial-pci',
     '-chardev', 'stdio,id=console,signal=off', '-device', 'virtconsole,chardev=console',
 ]
+started = time.monotonic()
 qemu = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
 buffer = bytearray()
 
@@ -168,9 +169,8 @@ def verify_workstation():
     # A keypress on a stable display must send a decodable dirty rectangle,
     # even when periodic full frames or clock redraws happen during this test.
     for i in range(15):
+        send(b'FRAME', b'watch')
         send(b'TEXT', b': live' if not i else b'.')
-        time.sleep(0.25)
-        send(b'FRAME', b'diff')
         frame_type, data = receive((b'JPEG', b'PATCH'), 40)
         if frame_type != b'PATCH':
             continue
@@ -229,7 +229,9 @@ try:
     caps = receive(b'CAPS', 240).split()
     assert {b'share-v2', b'public-v1', b'preview-v1', b'agent-v1', b'grow-v1',
             b'tabs-v1', b'surface-v1', b'document-v1', b'pointer-v2', b'windows-v2'}.issubset(caps)
+    assert {b'wire-v2', b'watch-v1'} <= set(caps)
     assert receive(b'HELLO') == b'debian-13 arm64 v1'
+    print('QEMU start to HELLO ms', round((time.monotonic() - started)*1000), flush=True)
     send(b'SIZE', b'95 32')
     send(b'IN', b"printf 'guest=%s,%s,%s!\\n' \"$(id -un)\" \"$(uname -m)\" \"$(stty size)\"\r")
     output = bytearray()
@@ -276,8 +278,16 @@ try:
     send(b'UDPRX', query[:11] + header + question + record)
     expect_output(b'203.0.113.55')
     print('Guest gethostbyname through TUN and UDP to the console passed', flush=True)
-    send(b'FRAME', b'force')
-    receive(b'JPEG')
+    desktop_start = time.monotonic()
+    # Xvfb can be ready before the window manager has painted any pixels.
+    for _ in range(40):
+        send(b'FRAME', b'force')
+        if receive(b'JPEG'):
+            break
+        time.sleep(0.2)
+    else:
+        raise AssertionError('No painted desktop')
+    print('Initial FRAME to JPEG ms', round((time.monotonic() - desktop_start)*1000), flush=True)
     send(b'IN', b"for i in {1..60}; do test -e /tmp/cordi-xterm-ready && break; sleep 1; done; test -e /tmp/cordi-xterm-ready && echo XTERM-''READY\r")
     output.clear()
     for _ in range(40):
@@ -285,6 +295,7 @@ try:
         if b'XTERM-READY' in output:
             break
     assert b'XTERM-READY' in output, output
+    print('Initial FRAME to XTerm ready check ms', round((time.monotonic() - desktop_start)*1000), flush=True)
     # Check the actual XTest key path by writing a file from the graphical shell.
     send(b'X', b'click 320 241 1')
     for key in 't o u c h space slash t m p slash k b d Return'.split():

@@ -101,6 +101,12 @@ class SoftwareSessionTest {
                 Regex("DISK-OK"))
             terminalEvidence()
             desktopEvidence()
+            val stats = host.performance.snapshot()
+            Log.i("CordiCheck", "QEMU display $stats")
+            assertTrue("Guest missed the binary negotiation", stats.binary)
+            assertTrue("Expected the dedicated private QEMU display", stats.separateDisplay)
+            assertTrue(stats.frames > 0 && stats.displayed > 0)
+            assertTrue("watch-v1" in host.state.value.guestCapabilities)
             secondTerminal()
             shutdown()
 
@@ -154,6 +160,7 @@ class SoftwareSessionTest {
         assertEquals(4, store.diskCapacity())
         await("initial PTY", 60000) { host.terminal.after(0L) != null }
         Log.i("CordiCheck", "APK boot ${state.runId} ready, ${state.processorCount} vCPUs")
+        Log.i("CordiCheck", "Boot ${state.runId} ${host.performance.snapshot()}")
     }
 
     private fun shutdown() {
@@ -221,7 +228,7 @@ class SoftwareSessionTest {
         }
         await("painted file manager", 90000, 1500) {
             val frame = host.desktop.value
-            if (frame != null && frame !== previous && visibleFolders(frame)) true
+            if (frame != null && frame !== previous && visibleFolders(frame.snapshot())) true
             else {
                 compose.runOnUiThread { host.requestFrame(true) }
                 false
@@ -233,7 +240,7 @@ class SoftwareSessionTest {
         val frame = checkNotNull(host.desktop.value)
         captureRenderedScreen("software-device.png", ::visibleFolders)
         context.openFileOutput("software-desktop.png", Context.MODE_PRIVATE).use {
-            assertTrue(frame.compress(Bitmap.CompressFormat.PNG, 100, it))
+            assertTrue(frame.snapshot().compress(Bitmap.CompressFormat.PNG, 100, it))
         }
         Log.i("CordiCheck", "Software desktop ${frame.width}x${frame.height} ${host.windows.value.map { it.program }}")
     }

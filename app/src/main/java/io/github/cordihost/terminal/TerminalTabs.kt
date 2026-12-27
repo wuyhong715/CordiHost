@@ -28,7 +28,9 @@ internal data class TerminalTabsState(
  * PTYs, while the local backend has one independent native process per tab.
  * A closing PTY must never destroy another terminal or the desktop. */
 internal class TerminalTabs {
-    private class Tab(val channel: Session, val history: TerminalHistory = TerminalHistory())
+    private class Tab(val channel: Session, val history: TerminalHistory = TerminalHistory()) {
+        var dimensions: Pair<Int, Int>? = null
+    }
 
     private class Run(val source: Session, val scope: CoroutineScope) {
         val tabs = linkedMapOf<Int, Tab>()
@@ -184,7 +186,7 @@ internal class TerminalTabs {
         if (!run.source.guest || !state.value.supported || data.size < 4) return
         val id = ByteBuffer.wrap(data).int
         if (packet.type == "TABOUT") {
-            if (id > 1 && data.size in 5..4100) append(run, id, data.copyOfRange(4, data.size))
+            if (id > 1 && data.size in 5..4100) append(run, id, data, skip = 4)
         } else if (data.size == 4) {
             when (packet.type) {
                 "TABOK" -> if (run.pendingId == id) add(run, id, run.source)
@@ -195,9 +197,9 @@ internal class TerminalTabs {
         }
     }
 
-    private fun append(run: Run, id: Int, bytes: ByteArray) {
+    private fun append(run: Run, id: Int, bytes: ByteArray, skip: Int = 0) {
         val tab = run.tabs[id] ?: return
-        tab.history.append(bytes)
+        tab.history.append(bytes, skip)
         val old = state.value
         if (id != old.selectedId && id !in old.unread) state.value = old.copy(unread = old.unread + id)
     }
@@ -258,14 +260,17 @@ internal class TerminalTabs {
         val tab = run.tabs[id] ?: return
         if (run.stopped || tab.history !== history) return
         size = columns.coerceIn(1, 512) to rows.coerceIn(1, 256)
-        sendSize(id, tab)
+        // xterm reports size on initial fit, resize and IME layout.
+        // Selecting a tab still explicitly reasserts its PTY dimensions.
+        if (tab.dimensions != size) sendSize(id, tab)
     }
 
     private fun sendSize(id: Int, tab: Tab) {
         val (cols, rows) = size
-        tab.channel.send(if (tab.channel.guest && id != 1) {
+        val frame = if (tab.channel.guest && id != 1) {
             tagged("TABSIZE", id, "$cols $rows".toByteArray())
-        } else ConsoleCodec.size(tab.channel.guest, cols, rows))
+        } else ConsoleCodec.size(tab.channel.guest, cols, rows)
+        if (tab.channel.send(frame)) tab.dimensions = size
     }
 
     private fun warn(id: Int) {

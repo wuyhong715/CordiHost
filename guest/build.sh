@@ -8,9 +8,9 @@ out=/out/guest
 mkdir -p "$out"
 apt-get -o Acquire::Retries=3 update
 apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    mmdebstrap e2fsprogs ca-certificates python3 file initramfs-tools-core gzip curl gcc libc6-dev
+    mmdebstrap e2fsprogs ca-certificates python3 file initramfs-tools-core gzip lz4 curl gcc libc6-dev
 packages=(
-    linux-image-arm64 initramfs-tools busybox-static kmod e2fsprogs util-linux
+    linux-image-arm64 initramfs-tools lz4 busybox-static kmod e2fsprogs util-linux
     bash ca-certificates sudo tini procps iproute2 less nano curl git openssh-client rsync tmux
     python3-venv unzip build-essential pkg-config
     python3 python3-pil python3-xlib python3-gi gir1.2-gtk-3.0
@@ -48,6 +48,10 @@ cp /src/files/network.py "$root/usr/local/lib/cordi_network.py"
 cp /src/files/exchange.py "$root/usr/local/lib/cordi_exchange.py"
 cp /src/files/terminals.py "$root/usr/local/lib/cordi_terminals.py"
 cp /src/files/desktop.py "$root/usr/local/lib/cordi_desktop.py"
+cp /src/files/wire.py "$root/usr/local/lib/cordi_wire.py"
+# Prepare the bridge modules with the image's Python. First login can use
+# the normal source-validated caches without compiling on the emulated CPU.
+chroot "$root" python3 -I -m compileall -q --invalidation-mode timestamp /usr/local/lib
 install -m 755 /src/files/cordi-app "$root/usr/local/bin/cordi-app"
 install -m 755 /src/files/software.py "$root/usr/local/bin/cordi-software"
 install -D -m 644 /src/files/cordi-software.desktop "$root/usr/local/share/applications/cordi-software.desktop"
@@ -96,13 +100,31 @@ deb https://deb.debian.org/debian-security trixie-security main
 EOF2
 rm -rf "$root/var/lib/apt/lists/"* "$root/var/cache/apt/archives/"*.deb "$root"/var/log/*
 
-printf 'MODULES=list\nCOMPRESS=gzip\nBUSYBOX=y\n' > "$root/etc/initramfs-tools/conf.d/cordi"
+# The APK already compresses this file. Use the kernel's fast LZ4 decoder
+# at each boot. mkinitramfs falls back to gzip on kernels without RD_LZ4.
+printf 'MODULES=list\nCOMPRESS=lz4\nBUSYBOX=y\n' > "$root/etc/initramfs-tools/conf.d/cordi"
 printf 'virtio_pci\nvirtio_mmio\nvirtio_blk\nvirtio_console\npci_host_generic\next4\n' >> "$root/etc/initramfs-tools/modules"
 echo 'RESUME=none' > "$root/etc/initramfs-tools/conf.d/resume"
+# Only virtual hardware is present before switch_root. Omit the extra copy
+# of the physical device description database, retaining the rootfs copy,
+# udev itself, all drivers, persistent storage rules and label resolution.
+cat > "$root/etc/initramfs-tools/hooks/cordi-virt" <<'HOOK'
+#!/bin/sh
+set -eu
+[ "${1:-}" != prereqs ] || exit 0
+rm -f "${DESTDIR:?}/usr/lib/udev/hwdb.bin"
+HOOK
+chmod 755 "$root/etc/initramfs-tools/hooks/cordi-virt"
 chroot "$root" mkinitramfs -o /initrd "$kver"
 mv "$root/initrd" "$out/initrd"
 lsinitramfs "$out/initrd" > /tmp/initrd-files
 grep -E 'virtio|ext4|pci-host' /tmp/initrd-files
+grep -Fq '/60-persistent-storage.rules' /tmp/initrd-files
+if grep -Fq '/udev/hwdb.bin' /tmp/initrd-files; then
+    echo 'Unexpected duplicate udev database in the early boot image' >&2
+    exit 1
+fi
+stat -c 'Boot initrd: %s bytes' "$out/initrd"
 python3 - "$root/boot/vmlinuz-$kver" "$out/kernel" <<'PY'
 from pathlib import Path
 import gzip,sys

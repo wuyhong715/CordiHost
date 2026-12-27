@@ -9,13 +9,16 @@ capture() {
     for file in home terminal linux linux-decoded android-desktop exchange agent consent preview folder browser resources traffic incoming \
         browser-debug picker-debug incoming-debug software-terminal software-desktop software-debug software-home software-device \
         software-tabs software-progress \
-        desktop-picker desktop-settings desktop-portrait desktop-fullscreen desktop-keyboard desktop-windows desktop-files \
+        desktop-picker desktop-settings desktop-performance desktop-portrait desktop-fullscreen desktop-keyboard desktop-windows desktop-files \
         desktop-editor desktop-software desktop-clipboard desktop-images desktop-file-copy desktop-maximized \
         desktop-installed desktop-geany desktop-debug; do
         if adb shell run-as io.github.cordihost test -s "files/$file.png"; then
             adb exec-out run-as io.github.cordihost cat "files/$file.png" > "evidence/$file.png"
         fi
     done
+    if adb shell run-as io.github.cordihost test -s files/tiles.json; then
+        adb exec-out run-as io.github.cordihost cat files/tiles.json > evidence/tiles.json
+    fi
     if [[ -n "${guest_pid:-}" ]]; then kill "$guest_pid" 2>/dev/null || true; fi
 }
 trap capture EXIT

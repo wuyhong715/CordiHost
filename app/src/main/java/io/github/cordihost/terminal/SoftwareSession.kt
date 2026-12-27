@@ -1,6 +1,8 @@
 package io.github.cordihost.terminal
 
 import android.content.Context
+import android.net.LocalSocket
+import android.net.LocalSocketAddress
 import io.github.cordihost.avf.GuestImage
 import io.github.cordihost.avf.GuestStore
 import io.github.cordihost.host.HostState
@@ -9,6 +11,7 @@ import io.github.cordihost.host.RuntimePolicy
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
+import java.util.UUID
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -17,10 +20,16 @@ import kotlin.concurrent.thread
 /** Fixed hardware and transport. Only the console relay provides networking.
  * The VM has no host filesystem share, network listener, monitor or KVM access. */
 internal fun softwareCommand(
-    native: File, root: File, firmware: File, params: String, state: HostState
+    native: File, root: File, firmware: File, params: String, state: HostState, frames: File? = null
 ): List<String> {
     require(state.software && state.memory in RuntimePolicy.memoryChoices)
     require(state.processorCount in 1..4 && ',' !in root.path && "console=hvc0" in params)
+    val display = if (frames == null) emptyList() else {
+        // No TCP port, host directory mount, or access by another app.
+        require(frames.isAbsolute && frames.path.toByteArray().size <= 107 && ',' !in frames.path)
+        listOf("-chardev", "socket,id=frames,path=${frames.path},server=on,wait=off",
+            "-device", "virtserialport,chardev=frames,name=io.github.cordihost.frames")
+    }
     return listOf(
         File(native, "libcordiqemu.so").path, "-no-user-config", "-L", firmware.path,
         "-machine", "virt", "-cpu", "max", "-accel", "tcg,thread=multi,tb-size=64",
@@ -32,7 +41,7 @@ internal fun softwareCommand(
         "-drive", "file=" + File(root, "root.img").path + ",if=none,format=raw,id=root",
         "-device", "virtio-blk-pci,drive=root", "-device", "virtio-serial-pci",
         "-chardev", "stdio,id=console,signal=off", "-device", "virtconsole,chardev=console"
-    )
+    ) + display
 }
 
 /** Optional and explicit. Runs as a normal child of the app, without Shizuku. */
@@ -41,6 +50,34 @@ internal class SoftwareSession(
 ) : LinuxSession() {
     private val stopped = AtomicBoolean()
     @Volatile private var child: Process? = null
+    @Volatile private var displaySocket: LocalSocket? = null
+    private var socketPath: File? = null
+    private var displayReader: Thread? = null
+
+    override fun openDisplay(consume: (Packet) -> Unit): Boolean {
+        val path = socketPath ?: return false
+        val peer = LocalSocket()
+        return try {
+            peer.connect(LocalSocketAddress(path.path, LocalSocketAddress.Namespace.FILESYSTEM))
+            check(peer.peerCredentials.uid == android.os.Process.myUid())
+            displaySocket = peer
+            check(!stopped.get())
+            displayReader = thread(name = "debian-display", isDaemon = true) {
+                try {
+                    peer.use { ConsoleCodec.read(it.inputStream, framesOnly = true, consume = consume) }
+                } catch (_: Exception) {
+                    // On a short frame the guest retries on hvc0. Never expose
+                    // partial pixels, nor accept control messages on this fd.
+                    runCatching { peer.close() }
+                }
+            }
+            true
+        } catch (_: Exception) {
+            runCatching { peer.close() }
+            false
+        }
+    }
+
     override val output: OutputStream
         get() = child?.outputStream ?: throw IOException("软件虚拟机尚未就绪")
 
@@ -57,7 +94,11 @@ internal class SoftwareSession(
         val temp = File(context.cacheDir, "qemu").apply { mkdirs() }
         val firmware = File(temp, "firmware").apply { mkdirs() }
         val image = context.assets.open("guest/manifest.json").bufferedReader().use { GuestImage.parse(it.readText()) }
-        val builder = ProcessBuilder(softwareCommand(native, root, firmware, image.params, state)).directory(root)
+        socketPath = File(temp, "frames-" + UUID.randomUUID().toString()).takeIf {
+            it.path.toByteArray().size <= 107 && ',' !in it.path
+        }
+        val builder = ProcessBuilder(softwareCommand(native, root, firmware, image.params, state, socketPath))
+            .directory(root)
         builder.environment().apply {
             clear()
             put("LD_LIBRARY_PATH", native.path)
@@ -83,6 +124,7 @@ internal class SoftwareSession(
         child = process
         if (stopped.get()) {
             process.destroyForcibly()
+            socketPath?.delete()
             return
         }
         // Keep emulator diagnostics separate from the framed byte stream.
@@ -114,6 +156,8 @@ internal class SoftwareSession(
     override fun disconnect() {
         stopped.set(true)
         files?.close()
+        runCatching { displaySocket?.shutdownInput() }
+        runCatching { displaySocket?.close() }
         child?.let { process ->
             if (process.isAlive) process.destroy()
             if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
@@ -121,5 +165,7 @@ internal class SoftwareSession(
             runCatching { process.inputStream.close() }
             runCatching { process.errorStream.close() }
         }
+        displayReader?.join(1500)
+        socketPath?.delete()
     }
 }

@@ -184,6 +184,11 @@ class GuestConsoleTest {
                 captureDiagnostic("desktop-debug.png")
                 throw failure
             }
+            val performance = host.performance.snapshot()
+            android.util.Log.i("CordiCheck", "Shared console $performance")
+            assertTrue(performance.binary && !performance.separateDisplay)
+            assertTrue(performance.patches > 0)
+            assertTrue("watch-v1" in host.state.value.guestCapabilities)
             compose.onNodeWithContentDescription("停止会话").performClick()
             compose.onNodeWithText("停止").performClick()
             compose.waitUntil(50000) { host.state.value.phase == Phase.IDLE && !machine.bound }
@@ -423,7 +428,7 @@ class GuestConsoleTest {
     private fun waitForDesktop(host: HostController, afterInput: Boolean = false) {
         val deadline = SystemClock.elapsedRealtime() + 60000
         val region = IntArray(800 * 160)
-        var previous: Bitmap? = null
+        var previous: DesktopFrame? = null
         var ready = false
         while (SystemClock.elapsedRealtime() < deadline) {
             // A real-time sleep alone does not execute delay() in a LaunchedEffect
@@ -433,15 +438,16 @@ class GuestConsoleTest {
             val frame = host.desktop.value ?: continue
             if (frame.width != 1440 || frame.height != 640 || frame === previous) continue
             previous = frame
+            val decoded = frame.snapshot()
             ready = if (afterInput) {
-                hasCommandOutput(frame, Rect(0f, 0f, frame.width.toFloat(), frame.height.toFloat()))
+                hasCommandOutput(decoded, Rect(0f, 0f, frame.width.toFloat(), frame.height.toFloat()))
             } else {
-                frame.getPixels(region, 0, 620, 60, 95, 620, 160)
+                decoded.getPixels(region, 0, 620, 60, 95, 620, 160)
                 region.count { Color.green(it) > 150 } > 250
             }
             if (ready) break
         }
-        previous?.let { image ->
+        previous?.snapshot()?.let { image ->
             context.openFileOutput("linux-decoded.png", Context.MODE_PRIVATE).use {
                 assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it))
             }

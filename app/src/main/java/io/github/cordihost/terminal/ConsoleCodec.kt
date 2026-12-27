@@ -1,8 +1,9 @@
 package io.github.cordihost.terminal
 
 import java.io.ByteArrayOutputStream
-import java.io.DataOutputStream
 import java.io.InputStream
+import java.io.EOFException
+import java.nio.ByteBuffer
 import java.util.Base64
 
 data class Packet(val type: String, val body: ByteArray) {
@@ -23,49 +24,121 @@ object ConsoleCodec {
         return "CH1 $type ${Base64.getEncoder().encodeToString(data)}\n".toByteArray()
     }
 
-    fun local(data: ByteArray): ByteArray {
-        require(data.size in 1..MAX_CHUNK)
-        return ByteArrayOutputStream().also {
-            DataOutputStream(it).apply {
-                writeShort(data.size)
-                write(data)
-            }
-        }.toByteArray()
+    // Queued bulk packets carry their original bytes. Only a legacy peer
+    // pays for encoding them, on the writer thread and never on the UI.
+    internal fun chunk(type: String, id: Int, data: ByteArray, count: Int = data.size): ByteArray {
+        require(type == "FWRITE" || type == "NETRX" || type == "UDPRX")
+        require(count in 0..minOf(data.size, BULK + 28))
+        val prefix = "CH2 $type ${count + 4}\n".toByteArray()
+        return ByteBuffer.allocate(prefix.size + count + 4)
+            .put(prefix).putInt(id).put(data, 0, count).array()
+    }
+
+    internal fun datagram(header: ByteArray, data: ByteArray, count: Int): ByteArray {
+        require(header.size in 5..24 && count in 0..minOf(data.size, 65507))
+        val prefix = "CH2 UDPRX ${count + header.size}\n".toByteArray()
+        return ByteBuffer.allocate(prefix.size + header.size + count)
+            .put(prefix).put(header).put(data, 0, count).array()
+    }
+
+    internal fun legacy(message: ByteArray): ByteArray {
+        if (message.size < 4 || message[2] != '2'.code.toByte()) return message
+        val end = message.indexOf(10)
+        require(end in 7..32)
+        val header = String(message, 0, end, Charsets.US_ASCII).split(' ')
+        require(header.size == 3 && header[0] == "CH2" && header[2].toInt() == message.size - end - 1)
+        return guest(header[1], message.copyOfRange(end + 1, message.size))
+    }
+
+    // Never reorder a file transaction, TCP close/ACK/data or two events
+    // targeting the same X11 or PTY session.
+    private val inputKinds = setOf("X", "VIEW", "FRAME", "APP", "OPENFILE", "TEXT", "SUBMIT", "WINDOWS",
+        "CLIPREAD", "FOCUS", "MINIMIZE", "MAXIMIZE", "RESTORE", "IN", "SIZE", "TABIN", "TABSIZE",
+        "TABOPEN", "TABCLOSE", "WIRE", "UNWATCH")
+
+    internal fun interactive(message: ByteArray): Boolean {
+        if (message.size < 7 || message[0] != 'C'.code.toByte() || message[1] != 'H'.code.toByte()) return false
+        for (i in 5 until minOf(17, message.size)) {
+            if (message[i] == 32.toByte()) return String(message, 4, i - 4, Charsets.US_ASCII) in inputKinds
+        }
+        return false
+    }
+
+    fun local(data: ByteArray, offset: Int = 0, count: Int = data.size - offset): ByteArray {
+        require(count in 1..MAX_CHUNK && offset in 0..data.size-count)
+        return ByteBuffer.allocate(2 + count).putShort(count.toShort()).put(data, offset, count).array()
     }
 
     fun size(guest: Boolean, columns: Int, rows: Int): ByteArray {
         require(columns in 1..512 && rows in 1..256)
         if (guest) return guest("SIZE", "$columns $rows".toByteArray())
-        return ByteArrayOutputStream().also {
-            DataOutputStream(it).apply {
-                writeShort(0)
-                writeShort(columns)
-                writeShort(rows)
-            }
-        }.toByteArray()
+        return ByteBuffer.allocate(6).putShort(0).putShort(columns.toShort()).putShort(rows.toShort()).array()
     }
 
-    /** vm run mixes ordinary boot diagnostics with the hvc0 protocol. */
-    fun read(stream: InputStream, consume: (Packet) -> Unit) {
+    private val binaryLimits = mapOf(
+        "JPEG" to 1500000, "PATCH" to 1500008, "OUT" to MAX_CHUNK, "TABOUT" to MAX_CHUNK + 4,
+        "FOK" to BULK + 4, "ACALL" to BULK + 32, "NETTX" to 16384 + 4, "UDPTX" to BULK + 24,
+        "WINDOWS" to BULK, "CLIP" to 8192 + 8
+    )
+
+    /** Boot messages and control stay on CH1. After WIREOK a CH2 header
+     * gives the exact raw byte count. Newlines in its body are ordinary data. */
+    fun read(stream: InputStream, framesOnly: Boolean = false, consume: (Packet) -> Unit) {
         val buf = ByteArray(32768)
-        val line = ByteArrayOutputStream()
+        val line = ByteArrayOutputStream(128)
+        var binary = framesOnly
+        var start = 0
+        var end = 0
         while (true) {
-            val n = stream.read(buf)
-            if (n < 0) {
-                if (line.size() > 0) consume(Packet("LOG", line.toByteArray().take(512).toByteArray()))
-                return
+            if (start == end) {
+                end = stream.read(buf)
+                start = 0
+                if (end == -1) {
+                    if (line.size() > 0) {
+                        if (framesOnly) throw EOFException("不完整的显示头")
+                        consume(Packet("LOG", line.toByteArray().copyOf(minOf(512, line.size()))))
+                    }
+                    return
+                }
+                check(end > 0)
             }
-            var start = 0
-            for (pos in 0 until n) {
-                if (buf[pos] != 10.toByte()) continue
-                check(line.size() + pos - start <= MAX_LINE) { "控制台数据超过限制" }
-                line.write(buf, start, pos - start)
-                if (line.size() != 0) consume(decode(line.toByteArray()))
-                line.reset()
-                start = pos + 1
+            var pos = start
+            while (pos < end && buf[pos] != 10.toByte()) pos++
+            check(line.size() + pos - start <= (if (framesOnly) 32 else MAX_LINE)) { "控制台数据超过限制" }
+            line.write(buf, start, pos - start)
+            start = pos
+            if (pos == end) continue
+            start++
+            if (line.size() == 0) continue
+            val bytes = line.toByteArray()
+            line.reset()
+            if (binary && bytes.size >= 4 && bytes[0] == 'C'.code.toByte() &&
+                bytes[1] == 'H'.code.toByte() && bytes[2] == '2'.code.toByte() && bytes[3] == 32.toByte()) {
+                check(bytes.size <= 32) { "二进制帧头过长" }
+                val header = String(bytes, Charsets.US_ASCII).split(' ')
+                check(header.size == 3 && header[2].length in 1..7 && header[2].all { it in '0'..'9' })
+                val type = header[1]
+                check(!framesOnly || type == "JPEG" || type == "PATCH") { "显示通道消息无效" }
+                val length = header[2].toInt()
+                check(length <= (binaryLimits[type] ?: -1)) { "二进制消息不受支持或过长" }
+                val body = ByteArray(length)
+                var filled = minOf(length, end - start)
+                buf.copyInto(body, 0, start, start + filled)
+                start += filled
+                while (filled < length) {
+                    val n = stream.read(body, filled, length - filled)
+                    if (n <= 0) throw EOFException("二进制消息中断")
+                    filled += n
+                }
+                consume(Packet(type, body))
+            } else {
+                check(!framesOnly) { "显示通道数据无效" }
+                val packet = decode(bytes)
+                if (packet.type == "WIREOK" && (packet.text() == "v2" || packet.text() == "v2 display")) {
+                    binary = true
+                }
+                consume(packet)
             }
-            check(line.size() + n - start <= MAX_LINE) { "控制台数据超过限制" }
-            line.write(buf, start, n - start)
         }
     }
 
@@ -85,42 +158,5 @@ object ConsoleCodec {
         } catch (_: IllegalArgumentException) {
             Packet("LOG", "已忽略损坏的控制台消息".toByteArray())
         }
-    }
-}
-
-/** Replay a bounded amount of output after rotation or switching tabs. */
-class TerminalHistory(private val capacity: Int = 2 * 1024 * 1024) {
-    private val data = ByteArray(capacity)
-    private var end = 0L
-    private var first = 0L
-
-    @Synchronized
-    fun clear() {
-        first = end
-        data.fill(0)
-    }
-
-    @Synchronized
-    fun append(chunk: ByteArray) {
-        val count = minOf(chunk.size, capacity)
-        end += chunk.size
-        first = maxOf(first, end - capacity)
-        val index = ((end - count) % capacity).toInt()
-        val part = minOf(count, capacity - index)
-        chunk.copyInto(data, index, chunk.size - count, chunk.size - count + part)
-        chunk.copyInto(data, 0, chunk.size - count + part)
-    }
-
-    @Synchronized
-    fun after(cursor: Long): Pair<Long, ByteArray>? {
-        val from = cursor.coerceIn(first, end)
-        if (from == end) return null
-        val length = minOf(end - from, 32768).toInt()
-        val offset = (from % capacity).toInt()
-        val part = minOf(capacity - offset, length)
-        val bytes = ByteArray(length)
-        data.copyInto(bytes, 0, offset, offset + part)
-        data.copyInto(bytes, part, 0, length - part)
-        return (from + length) to bytes
     }
 }

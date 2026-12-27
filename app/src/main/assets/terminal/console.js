@@ -28,11 +28,36 @@ const resize = () => {
     fit.fit();
     term.refresh(0, term.rows - 1);
 };
-window.addEventListener('resize', resize);
-window.visualViewport?.addEventListener('resize', resize);
-new ResizeObserver(resize).observe(root);
-resize();
-send('size', [term.cols, term.rows]);
-window.output = (data) => term.write(Uint8Array.from(atob(data), c => c.charCodeAt(0)));
+// IME and rotations can notify all three observers in one animation frame.
+let pendingResize = false;
+const scheduleResize = () => {
+    if (pendingResize) return;
+    pendingResize = true;
+    requestAnimationFrame(() => {
+        pendingResize = false;
+        resize();
+    });
+};
+window.addEventListener('resize', scheduleResize);
+window.visualViewport?.addEventListener('resize', scheduleResize);
+new ResizeObserver(scheduleResize).observe(root);
+// Acknowledge parsing, not just delivery to JS. xterm can queue writes
+// while the renderer is busy. Let the native ring provide backpressure.
+let sequence = 0;
+window.output = (data) => {
+    let bytes;
+    if (data instanceof ArrayBuffer) {
+        bytes = new Uint8Array(data);
+    } else {
+        const decoded = atob(data);
+        bytes = new Uint8Array(decoded.length);
+        for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i);
+    }
+    const current = ++sequence;
+    term.write(bytes, () => send('written', current));
+};
+CordiConsole.onmessage = event => window.output(event.data);
 window.focusInput = () => term.focus();
+resize();
 send('ready', true);
+send('size', [term.cols, term.rows]);

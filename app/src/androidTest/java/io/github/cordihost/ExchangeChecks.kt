@@ -56,12 +56,17 @@ internal fun roundTrip(files: WorkspaceFiles) = runBlocking(Dispatchers.IO) {
     }
     val large = "$folder/large.bin"
     android.util.Log.i("CordiCheck", "Streaming $size bytes into " + files.javaClass.simpleName)
+    val uploadAt = android.os.SystemClock.elapsedRealtime()
     files.put(large, source) { received = it }
+    val uploadMs = android.os.SystemClock.elapsedRealtime() - uploadAt
     assertEquals(size, received)
     val saved = files.find(large)
     assertEquals(size, saved.bytes)
     var sent = 0L
+    val downloadAt = android.os.SystemClock.elapsedRealtime()
     files.get(saved, target, folder) { sent = it }
+    val downloadMs = android.os.SystemClock.elapsedRealtime() - downloadAt
+    android.util.Log.i("CordiCheck", "Transfer ${files.javaClass.simpleName} bytes=$size putMs=$uploadMs getMs=$downloadMs")
     assertEquals(size, sent)
     assertArrayEquals(sourceHash.digest(), targetHash.digest())
     android.util.Log.i("CordiCheck", "Verified $sent bytes round trip through " + files.javaClass.simpleName)

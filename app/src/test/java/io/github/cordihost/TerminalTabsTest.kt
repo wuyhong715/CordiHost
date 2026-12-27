@@ -104,6 +104,9 @@ class TerminalTabsTest {
         tabs.resize(first, 90, 42)
         tabs.resize(second, 100, 31)
         assertArrayEquals(tag(2) + "100 31".toByteArray(), root.packet("TABSIZE"))
+        // Repeated fits during one keyboard transition do not queue a
+        // resize before the next input or signal SIGWINCH to the shell.
+        repeat(10) { tabs.resize(second, 100, 31) }
         val data = ByteArray(65536) { it.toByte() }
         tabs.keys(second, data)
         val replay = ByteArrayOutputStream()

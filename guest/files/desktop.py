@@ -20,7 +20,7 @@ MODES = ((1024, 640), (720, 1024), (800, 600), (1280, 800), (1600, 900), (1920, 
          (720, 1200), (1440, 640))
 APPS = frozenset('files share editor images archive tasks calculator apps software terminal'.split())
 WINDOW_COMMANDS = (b'FOCUS', b'MAXIMIZE', b'RESTORE', b'MINIMIZE')
-COMMANDS = (b'FRAME', b'VIEW', b'X', b'APP', b'WINDOWS', b'TEXT', b'SUBMIT', b'CLIPREAD', b'OPENFILE') + WINDOW_COMMANDS
+COMMANDS = (b'FRAME', b'UNWATCH', b'VIEW', b'X', b'APP', b'WINDOWS', b'TEXT', b'SUBMIT', b'CLIPREAD', b'OPENFILE') + WINDOW_COMMANDS
 VIEWERS = {b'editor': '/usr/bin/mousepad', b'images': '/usr/bin/ristretto'}
 CLIP_LIMIT = 8192
 DEVNULL = subprocess.DEVNULL
@@ -161,6 +161,13 @@ class Desktop:
         self.damage = None
         self.selection = None
         self.condition = threading.Condition()
+        # A waiting damage request is interruptible by keys, input mode
+        # changes, a foreground transition or shutdown. Only the X worker
+        # touches the display, including the pending Xlib event queue.
+        self.wakeup = os.eventfd(0, os.EFD_CLOEXEC | os.EFD_NONBLOCK)
+        self.selecting = False
+        self.batch = 0
+        self.watch_until = None
         self.requests = deque()
         self.stopping = threading.Event()
         self.thread = threading.Thread(target=self._worker, name='linux-desktop', daemon=True)
@@ -185,31 +192,69 @@ class Desktop:
                 self.requests.append((b'X', b'reset'))
                 self.emit(b'DESKERR', '桌面输入繁忙，请重试'.encode())
             self.requests.append((kind, payload))
-            self.condition.notify()
+            self._wake()
         return True
+
+    def _wake(self):
+        if self.selecting:
+            os.eventfd_write(self.wakeup, 1)
+        else:
+            self.condition.notify()
+
+    def _next(self):
+        with self.condition:
+            if self.watch_until is None:
+                self.condition.wait_for(lambda: self.requests or self.stopping.is_set(), 5)
+            if self.stopping.is_set():
+                return None
+            if self.requests:
+                if self.watch_until is not None and self.batch >= 8:
+                    # Continuous motion must not starve screen updates.
+                    self.batch = 0
+                    return b'FRAME', b'watch'
+                self.batch += 1
+                return self.requests.popleft()
+            self.batch = 0
+            if self.watch_until is None:
+                return None
+            self.selecting = True
+        try:
+            timeout = max(0, self.watch_until - time.monotonic())
+            # Xlib can already have consumed bytes while handling an input.
+            if self.painted and timeout and not self.display.pending_events():
+                ready, _, _ = select.select([self.wakeup, self.display], [], [], timeout)
+                if self.wakeup in ready:
+                    os.eventfd_read(self.wakeup)
+                    return None
+            return b'FRAME', b'watch'
+        finally:
+            with self.condition:
+                self.selecting = False
 
     def _worker(self):
         try:
             while not self.stopping.is_set():
-                with self.condition:
-                    self.condition.wait_for(lambda: self.requests or self.stopping.is_set(), 5)
+                kind = b'FRAME'
+                try:
+                    task = self._next()
                     if self.stopping.is_set():
                         break
                     self.processes = [p for p in self.processes if p.poll() is None]
-                    if not self.requests:
+                    if not task:
                         continue
-                    kind, data = self.requests.popleft()
-                try:
+                    kind, data = task
                     self._dispatch(kind, data)
                 except Exception as error:
                     if self.stopping.is_set():
                         break
                     if kind == b'FRAME':
+                        self.watch_until = None
                         self.painted = False
                         self.emit(b'ERROR', str(error).encode()[:512])
                     else:
                         self.emit(b'DESKERR', str(error).encode()[:512])
         finally:
+            os.close(self.wakeup)
             self._finish()
 
     def _dispatch(self, kind, data):
@@ -224,6 +269,10 @@ class Desktop:
         elif kind == b'FRAME':
             self.open()
             self.frame(data)
+        elif kind == b'UNWATCH':
+            if self.watch_until is not None:
+                self.watch_until = None
+                self.emit(b'JPEG', b'')
         elif kind == b'APP':
             app = data.decode('ascii')
             if app not in APPS:
@@ -473,7 +522,7 @@ class Desktop:
     def close(self):
         self.stopping.set()
         with self.condition:
-            self.condition.notify()
+            self._wake()
         self.thread.join(4)
 
     def _finish(self):
@@ -524,8 +573,18 @@ class Desktop:
         from Xlib import X
         now = time.monotonic()
         area = self._damage_bounds()
-        if request != b'diff' or not self.painted or now-self.last_full >= 18:
+        watching = request == b'watch'
+        if (request not in (b'diff', b'watch') or not self.painted or
+                (area and now - self.last_full >= (90 if watching else 18))):
             area = (0, 0, *self.mode)
+        if not area and watching:
+            # One outstanding request, no idle XGetImage, no timer-driven
+            # keyframes. The bounded heartbeat also recovers a missed wake.
+            if self.watch_until is None:
+                self.watch_until = now + 2.5
+            if now < self.watch_until:
+                return
+        self.watch_until = None
         if not area:
             self.emit(b'JPEG', b'')
             return

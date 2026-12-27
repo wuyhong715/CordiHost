@@ -124,8 +124,8 @@ internal class GuestNetwork(
 
     private suspend fun write(kind: String, id: Int, data: ByteArray = byteArrayOf(), count: Int = data.size): Boolean {
         if (closed.get()) return false
-        val bytes = ByteBuffer.allocate(count + 4).putInt(id).put(data, 0, count).array()
-        val wire = ConsoleCodec.guest(kind, bytes)
+        val wire = if (kind == "NETRX" || kind == "UDPRX") ConsoleCodec.chunk(kind, id, data, count)
+        else ConsoleCodec.guest(kind, ByteBuffer.allocate(count + 4).putInt(id).put(data, 0, count).array())
         return enqueue?.invoke(wire) ?: send(wire)
     }
 
@@ -349,7 +349,7 @@ internal class GuestNetwork(
                     val packet = DatagramPacket(buf, buf.size)
                     client.receive(packet)
                     received.addAndGet(packet.length.toLong())
-                    if (!closed.get()) send(ConsoleCodec.guest("UDPRX", header + buf.copyOf(packet.length)))
+                    if (!closed.get()) send(ConsoleCodec.datagram(header, buf, packet.length))
                 }
             } finally {
                 close()

@@ -2,16 +2,15 @@ package io.github.cordihost.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.RectF
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PointerIcon
 import android.view.View
 import android.view.ViewConfiguration
+import io.github.cordihost.host.DesktopFrame
 import io.github.cordihost.host.HostController
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -25,11 +24,10 @@ internal class DesktopSurface(context: Context, private val host: HostController
     private val viewport = DesktopViewport()
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val cursor = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val destination = RectF()
     private val density = resources.displayMetrics.density
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val pointer = PointerIcon.getSystemIcon(context, PointerIcon.TYPE_ARROW)
-    private var frame: Bitmap? = null
+    private var frame: DesktopFrame? = null
     private var modern = false
     private var pad = false
     private var mouseButtons = 0
@@ -62,7 +60,7 @@ internal class DesktopSurface(context: Context, private val host: HostController
         setDefaultFocusHighlightEnabled(false)
     }
 
-    fun show(bitmap: Bitmap, workstation: Boolean, trackpad: Boolean) {
+    fun show(bitmap: DesktopFrame, workstation: Boolean, trackpad: Boolean) {
         val resized = viewport.width != bitmap.width || viewport.height != bitmap.height
         if (pad != trackpad || resized) {
             cancelInput()
@@ -101,8 +99,12 @@ internal class DesktopSurface(context: Context, private val host: HostController
         val scale = viewport.scale
         val left = viewport.left
         val top = viewport.top
-        destination.set(left, top, left + image.width * scale, top + image.height * scale)
-        canvas.drawBitmap(image, null, destination, paint)
+        val save = canvas.save()
+        canvas.translate(left, top)
+        canvas.scale(scale, scale)
+        image.draw(canvas, paint)
+        canvas.restoreToCount(save)
+        host.performance.drawn(image.revision, image.decodeStarted)
         if (showCursor) {
             val x = left + cx * scale
             val y = top + cy * scale

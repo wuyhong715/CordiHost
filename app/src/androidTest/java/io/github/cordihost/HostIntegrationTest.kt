@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.webkit.WebViewFeature
 import io.github.cordihost.host.Access
 import io.github.cordihost.host.Backend
 import io.github.cordihost.host.HostApplication
@@ -22,6 +23,7 @@ import io.github.cordihost.host.Phase
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicReference
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -145,6 +147,7 @@ class HostIntegrationTest {
         shortcut(KeyEvent.KEYCODE_TAB)
         selected(3, 1, 2, 3)
         awaitVisible("THREE-OK")
+        verifyTerminalBurst()
         compose.onNodeWithContentDescription("关闭当前终端").performClick()
         compose.onNodeWithText("关闭终端").performClick()
         selected(2, 1, 2)
@@ -169,6 +172,65 @@ class HostIntegrationTest {
         assertTrue(history.contains("TWO-home"))
         assertFalse(history.contains("ONE-DONE-Share") || history.contains("THREE-OK"))
         android.util.Log.i("CordiCheck", "Verified independent native PTYs, shortcuts and first-shell exit")
+    }
+
+    /** Exercise the real native PTY and xterm parser with more than one
+     * 32 KiB block. Check every row, including UTF-8 split across writes. */
+    private fun verifyTerminalBurst() {
+        val root = compose.activity.window.decorView
+        fun evaluate(script: String): String {
+            val result = AtomicReference<String?>()
+            compose.runOnUiThread { checkNotNull(webView(root)).evaluateJavascript(script, result::set) }
+            compose.waitUntil(12000) { result.get() != null }
+            return checkNotNull(result.get())
+        }
+        val binary = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
+        assertEquals("true", evaluate("""
+            (() => {
+                const forward = window.output;
+                window.burst = { binary: 0, text: 0 };
+                window.output = data => {
+                    burst[data instanceof ArrayBuffer ? 'binary' : 'text']++;
+                    forward(data);
+                };
+                return true;
+            })()
+        """.trimIndent()))
+        val start = SystemClock.elapsedRealtime()
+        compose.runOnUiThread {
+            host.keys("awk 'BEGIN {for (i=0;i<2048;i++) printf \"CH-%04d-中文-abcdef\\n\",i}' && echo CH-''DONE\r")
+        }
+        awaitVisible("CH-DONE")
+        val elapsed = SystemClock.elapsedRealtime() - start
+        val result = JSONObject(evaluate("""
+            (() => {
+                const buffer = term.buffer.active;
+                let rows = 0;
+                for (let i = 0; i < buffer.length; i++) {
+                    const text = buffer.getLine(i).translateToString(true);
+                    if (text === 'CH-' + String(rows).padStart(4, '0') + '-中文-abcdef') rows++;
+                }
+                return { rows, binary: burst.binary, text: burst.text };
+            })()
+        """.trimIndent()))
+        assertEquals(2048, result.getInt("rows"))
+        assertTrue(result.getInt(if (binary) "binary" else "text") >= 2)
+        assertEquals(0, result.getInt(if (binary) "text" else "binary"))
+        android.util.Log.i("CordiCheck", "Native PTY burst to visible marker: ${elapsed}ms $result")
+
+        // Reload this very WebView. A new JS document has a fresh sequence
+        // and needs a complete replay, even with the same PTY and View.
+        compose.runOnUiThread { checkNotNull(webView(root)).reload() }
+        val reloaded = AtomicReference("false")
+        compose.waitUntil(15000) {
+            compose.runOnUiThread {
+                webView(root)?.evaluateJavascript(
+                    "Boolean(window.output) && !window.burst && document.body.innerText.includes('CH-DONE')",
+                    reloaded::set
+                )
+            }
+            reloaded.get() == "true"
+        }
     }
 
     private fun verifyResources() {

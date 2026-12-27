@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 
@@ -28,7 +29,14 @@ CATALOGUE = {
 LABELS = {'install': '安装', 'remove': '移除', 'source': '安装', 'update': '更新索引'}
 PROGRAM = '/usr/local/bin/cordi-software'
 APT = ['/usr/bin/sudo', '-n', '/usr/bin/apt-get']
-UPDATE = APT + ['-o', 'APT::Update::Error-Mode=any', 'update']
+# The catalogue uses package names and Chinese labels. Limit only its own
+# refreshes, leaving /etc/apt and users' terminal sessions untouched.
+UPDATE = APT + ['-o', 'APT::Update::Error-Mode=any', '-o', 'Acquire::Languages=zh_CN,zh', 'update']
+APT_CONFIG = Path('/etc/apt')
+LISTS = Path('/var/lib/apt/lists')
+STAMP = Path.home() / '.cache/cordihost/apt-update-v1'
+DPKG_STATUS = Path('/var/lib/dpkg/status')
+INDEX_TTL = 6 * 60 * 60
 SAFE_NAME = re.compile(r'[a-z0-9][a-z0-9+.-]{0,126}[a-z0-9]')
 
 
@@ -42,7 +50,92 @@ def launch_command(package):
 
 
 def has_indexes():
-    return any(Path('/var/lib/apt/lists').glob('*_binary-arm64_Packages*'))
+    try:
+        return any(path.is_file() and path.stat().st_size for path in LISTS.glob('*_binary-arm64_Packages*'))
+    except OSError:
+        return False
+
+
+def fingerprint(paths):
+    """Detect edits and atomic replacements without rereading large APT lists."""
+    import hashlib
+    result = hashlib.sha256()
+    for path in sorted(paths):
+        info = path.stat()
+        result.update(repr((str(path), info.st_dev, info.st_ino, info.st_size,
+                            info.st_mtime_ns, info.st_ctime_ns)).encode())
+    return result.hexdigest()
+
+
+def source_fingerprint():
+    main = [APT_CONFIG / name for name in ('sources.list', 'apt.conf', 'trusted.gpg')]
+    for name in ('sources.list.d', 'apt.conf.d', 'trusted.gpg.d', 'keyrings'):
+        main.extend((APT_CONFIG / name).glob('*'))
+    return fingerprint(path for path in main if path.is_file())
+
+
+def index_files():
+    return [path for path in LISTS.iterdir() if path.name != 'lock' and path.is_file()]
+
+
+def indexes_fresh(since=0):
+    # This is a cache hint only. No data from it becomes an APT argument.
+    try:
+        with STAMP.open(encoding='ascii') as stamp:
+            saved, deadline, config, indexes = stamp.read(256).split()
+        saved = float(saved)
+        return (since <= saved <= time.time() < float(deadline) <= saved + INDEX_TTL
+                and has_indexes() and config == source_fingerprint() and indexes == fingerprint(index_files()))
+    except (OSError, ValueError):
+        return False
+
+
+def forget_update():
+    try:
+        STAMP.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def update_indexes():
+    """Only reuse the exact files of a successful, unexpired APT update."""
+    from email.utils import parsedate_to_datetime
+    from tempfile import NamedTemporaryFile
+    forget_update()
+    before = source_fingerprint()
+    started = time.time()
+    subprocess.run(UPDATE, check=True)
+    if before != source_fingerprint():
+        raise ValueError('更新期间软件源已更改，请重新更新索引。')
+    if not has_indexes():
+        raise ValueError('未找到可用的 ARM64 软件包索引。')
+    try:
+        files = index_files()
+        published = fingerprint(files)
+        releases = [path for path in files if path.name.endswith(('_InRelease', '_Release'))]
+        if not releases:
+            return
+        # Debian stable may omit Valid-Until. Security and updates archives
+        # usually have one. The earliest expiry always wins over our TTL.
+        deadline = started + INDEX_TTL
+        for path in releases:
+            for raw in re.findall(rb'(?im)^Valid-Until:(.*)$', path.read_bytes()):
+                date = parsedate_to_datetime(raw.decode('ascii').strip())
+                if date.tzinfo is None:
+                    return
+                deadline = min(deadline, date.timestamp())
+        STAMP.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = NamedTemporaryFile(mode='w', dir=STAMP.parent, delete=False)
+        try:
+            with tmp:
+                tmp.write(f'{started} {deadline} {before} {published}\n')
+            Path(tmp.name).replace(STAMP)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+    except (OSError, ValueError, OverflowError):
+        # An unavailable home cache or unsupported Release date should
+        # cost one more refresh next time, not prevent APT from working.
+        pass
 
 
 def lookup(prefix):
@@ -72,20 +165,56 @@ def packages_installed():
     return {line.split('\t')[0] for line in listing.splitlines() if line.endswith('\tinstalled')}
 
 
+def status_version():
+    status = DPKG_STATUS.stat()
+    return status.st_ino, status.st_mtime_ns, status.st_size
+
+
+def read_installed():
+    # Another terminal can change the package database while we are reading.
+    for _ in range(2):
+        version = status_version()
+        packages = packages_installed()
+        if version == status_version():
+            return version, packages
+    raise OSError('软件状态正在变化，请稍后重试。')
+
+
 def transaction(action, package):
     if action == 'update' and package == 'index':
         return [UPDATE]
     if action == 'source':
         check_candidate(package)
-        return [APT + ['--no-install-recommends', '--no-remove', 'install', '--', package]]
-    if package not in CATALOGUE or action not in ('install', 'remove'):
+    elif package not in CATALOGUE or action not in ('install', 'remove'):
         raise ValueError('未识别的软件或操作')
     if action == 'remove':
         # dpkg refuses if another package needs this one. No autoremove.
         return [['/usr/bin/sudo', '-n', '/usr/bin/dpkg', '--remove', package]]
-    return [
-        UPDATE, APT + ['--no-install-recommends', '--no-remove', 'install', package],
-    ]
+    install = APT + ['--no-install-recommends', '--no-remove', 'install']
+    install += ['--', package] if action == 'source' else [package]
+    return [install] if indexes_fresh() else [UPDATE, install]
+
+
+def execute_transaction(action, package):
+    commands = transaction(action, package)
+    if commands[0] == UPDATE:
+        update_indexes()
+        if action == 'update':
+            return
+        if action == 'source':
+            # An unlisted package must still exist in the updated archive.
+            check_candidate(package)
+    elif action != 'remove':
+        print('复用已验证的本地索引。可在「软件源」中手动更新。', flush=True)
+    try:
+        subprocess.run(commands[-1], check=True)
+    except (OSError, subprocess.SubprocessError):
+        # A mirror may have rotated out the requested version. Don't replay
+        # a failed or declined install without another user confirmation.
+        if action != 'remove':
+            forget_update()
+            print('下次安装时将重新更新索引。', flush=True)
+        raise
 
 
 def run_transaction(action, package):
@@ -96,8 +225,7 @@ def run_transaction(action, package):
         print('请耐心等待。若 APT 询问是否继续，请确认所需容量和依赖。', flush=True)
     success = False
     try:
-        for command in transaction(action, package):
-            subprocess.run(command, check=True)
+        execute_transaction(action, package)
         success = action == 'update' or (package in packages_installed()) == (action != 'remove')
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f'\n操作未完成 · {error}', file=sys.stderr)
@@ -209,7 +337,6 @@ def show():
     entries = {}
     results = {}
     busy = False
-    status = Path('/var/lib/dpkg/status')
     last_status = None
 
     def filter_list(*_):
@@ -226,11 +353,12 @@ def show():
             total += match
         count.set_text(f'{total} 款' if total else '没有匹配的软件')
 
-    def idle(value):
+    def idle(value, typing=False):
         nonlocal busy
         busy = not value
-        for widget in (rows, source_bar, tools):
+        for widget in (rows, source_bar, sources, selected):
             widget.set_sensitive(value)
+        search.set_sensitive(value or typing)
 
     def mode_changed(*_):
         enabled = sources.get_active()
@@ -243,20 +371,9 @@ def show():
     def source_hint():
         if not has_indexes():
             return '首次使用请点「更新索引」，完成后再按包名查找。'
-        return '来自当前系统的 APT 索引。请核对包名与依赖，按名称卸载请使用终端。'
+        return '安装时最多复用 6 小时内的索引。请核对包名与依赖，按名称卸载请使用终端。'
 
-    def refresh():
-        nonlocal last_status
-        try:
-            previous = status.stat().st_mtime_ns
-            known = packages_installed()
-            last_status = previous
-        except (OSError, subprocess.SubprocessError) as error:
-            rows.set_sensitive(False)
-            message.set_text(f'无法读取软件状态，请重新打开软件中心。{error}')
-            return
-        installed.clear()
-        installed.update(known)
+    def render(after):
         for listing in (entries, results):
             for package, (_, button, open_button) in listing.items():
                 present = package in installed
@@ -271,12 +388,50 @@ def show():
         filter_list()
         idle(True)
         message.set_text(source_hint() if sources.get_active() else ready)
+        if after:
+            after()
+
+    def refresh(after=None):
+        def complete(version, known, error=None):
+            nonlocal last_status
+            if error is not None:
+                last_status = None
+                installed.clear()
+                idle(True)
+                rows.set_sensitive(False)
+                message.set_text(f'无法读取软件状态，请重新打开软件中心。{error}')
+                return GLib.SOURCE_REMOVE
+            last_status = version
+            installed.clear()
+            installed.update(known)
+            render(after)
+            return GLib.SOURCE_REMOVE
+
+        def job():
+            try:
+                GLib.idle_add(complete, *read_installed())
+            except (OSError, subprocess.SubprocessError) as error:
+                GLib.idle_add(complete, None, None, str(error))
+
+        try:
+            if status_version() == last_status:
+                # Searching the same local index needn't start dpkg-query.
+                render(after)
+                return
+        except OSError as error:
+            complete(None, None, str(error))
+            return
+        # The window and search entry remain responsive on software CPUs.
+        # Keep package actions disabled until we know what is installed.
+        idle(False, typing=True)
+        message.set_text('正在读取已安装的软件…')
+        threading.Thread(target=job, daemon=True).start()
 
     def refocus(*_):
         # Reflect installations made from a different desktop or PTY.
         if not busy:
             try:
-                if status.stat().st_mtime_ns != last_status:
+                if status_version() != last_status:
                     refresh()
             except OSError:
                 message.set_text('暂时无法读取 dpkg 状态。')
@@ -303,7 +458,7 @@ def show():
             text=heading)
         explain = ('通过手机网络获取当前 APT 软件源的包名和版本。' if index else
                    '请先保存文件并退出应用。只请求移除这个软件包，保留依赖。' if action == 'remove' else
-                   '将通过手机网络下载软件和依赖。请为虚拟磁盘和手机保留空间。')
+                   '将通过手机网络下载软件和依赖，索引过期时先更新。请为虚拟磁盘和手机保留空间。')
         details = '' if index else f'Debian 软件包  {package}\n\n'
         dialog.format_secondary_text(f'{details}{explain}\n\n进度会显示在新终端中，请勿中途关机。')
         dialog.add_button('取消', Gtk.ResponseType.CANCEL)
@@ -313,6 +468,7 @@ def show():
         dialog.destroy()
         if not accepted:
             return
+        started = time.time()
         try:
             process = subprocess.Popen([
                 '/usr/bin/xterm', '-geometry', '72x22', '-fs', '11',
@@ -324,15 +480,17 @@ def show():
         idle(False)
         message.set_text(f'正在{LABELS[action]} {title}，请在新终端中查看。')
 
-        def check():
-            if process.poll() is None:
-                return True
-            refresh()
+        def outcome():
             if index:
-                message.set_text('索引已更新。' if process.returncode == 0 and has_indexes()
+                message.set_text('索引已更新。' if process.returncode == 0 and indexes_fresh(started)
                                  else '请检查网络和软件源，未能确认更新。')
             elif (package in installed) != (action != 'remove'):
                 message.set_text(f'{title} 的安装状态未更改，请检查网络、剩余空间或依赖。')
+
+        def check():
+            if process.poll() is None:
+                return True
+            refresh(outcome)
             return False
 
         GLib.timeout_add(450, check)
@@ -363,7 +521,7 @@ def show():
             item.set_tooltip_text(text)
             names.pack_start(item, False, False, 0)
         row.pack_start(names, True, True, 0)
-        button = Gtk.Button(valign=Gtk.Align.CENTER, margin_end=12)
+        button = Gtk.Button(label='…', valign=Gtk.Align.CENTER, margin_end=12)
         button.set_size_request(82, 38)
         button.connect('clicked', apply, package)
         row.pack_end(button, False, False, 0)
@@ -386,11 +544,14 @@ def show():
         results.clear()
         for name in packages:
             results[name] = add(name, *CATALOGUE.get(name, (name, 'APT', name[:2].upper(), 'blue')))
-        refresh()
-        if error:
-            message.set_text(error)
-        elif not packages:
-            message.set_text('未找到匹配的可安装包。可更新索引或换一个包名前缀。')
+
+        def outcome():
+            if error:
+                message.set_text(error)
+            elif not packages:
+                message.set_text('未找到匹配的可安装包。可更新索引或换一个包名前缀。')
+
+        refresh(outcome)
         return GLib.SOURCE_REMOVE
 
     def query(*_):

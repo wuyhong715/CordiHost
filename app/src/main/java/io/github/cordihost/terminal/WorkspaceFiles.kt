@@ -230,20 +230,25 @@ internal class GuestFiles(
         pending.clear()
     }
 
-    private suspend fun request(kind: String, data: ByteArray = byteArrayOf()): Request {
+    private suspend fun request(kind: String, data: ByteArray = byteArrayOf(), count: Int = data.size): Request {
         val request = Request(++counter)
-        val payload = ByteBuffer.allocate(4 + data.size).putInt(request.id).put(data).array()
+        val message = if (kind == "FWRITE") ConsoleCodec.chunk(kind, request.id, data, count)
+        else ConsoleCodec.guest(kind, ByteBuffer.allocate(4 + data.size).putInt(request.id).put(data).array())
         pending[request.id] = request
-        check(!closed.get() && enqueue(ConsoleCodec.guest(kind, payload))) { "终端繁忙或虚拟机已断开" }
+        check(!closed.get() && enqueue(message)) { "终端繁忙或虚拟机已断开" }
         return request
     }
 
-    private suspend fun await(request: Request): ByteArray {
+    private suspend fun reply(request: Request): ByteArray {
         val reply = withTimeoutOrNull(60000) { request.result.await() } ?: error("来宾文件传输超时")
         pending.remove(request.id)
-        val value = reply.body.copyOfRange(4, reply.body.size)
-        if (reply.type == "FERR") error(String(value).take(120))
-        return value
+        if (reply.type == "FERR") error(reply.body.decodeToString(4).take(120))
+        return reply.body
+    }
+
+    private suspend fun await(request: Request): ByteArray {
+        val data = reply(request)
+        return data.copyOfRange(4, data.size)
     }
 
     private suspend fun ask(kind: String, data: ByteArray = byteArrayOf()) = await(request(kind, data))
@@ -302,7 +307,7 @@ internal class GuestFiles(
                 check(n > 0)
                 if (!modern) check(completed + n <= SharedFile.LEGACY_LIMIT) { "旧版来宾限制为 32 MiB" }
                 digest.update(block, 0, n)
-                outstanding.addLast(request("FWRITE", if (n == block.size) block else block.copyOf(n)) to n)
+                outstanding.addLast(request("FWRITE", block, n) to n)
             }
             if (outstanding.isNotEmpty()) {
                 val (ack, n) = outstanding.removeFirst()
@@ -329,11 +334,12 @@ internal class GuestFiles(
                     outstanding.addLast(request("FREAD"))
                 }
             } else outstanding.addLast(request("FNEXT"))
-            val block = await(outstanding.removeFirst())
-            check(block.isNotEmpty() && block.size <= file.bytes - count) { "文件已更改，请刷新" }
-            count += block.size
-            digest.update(block)
-            output.write(block)
+            val block = reply(outstanding.removeFirst())
+            val length = block.size - 4
+            check(length > 0 && length <= file.bytes - count) { "文件已更改，请刷新" }
+            count += length
+            digest.update(block, 4, length)
+            output.write(block, 4, length)
             progress(count)
         }
         if (modern) {
