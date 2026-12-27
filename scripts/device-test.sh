@@ -25,13 +25,10 @@ trap capture EXIT
 # On API 35, boot completion and empty PackageManager handlers can both
 # precede HOME finishing its broadcast backlog. Require four quiet samples
 # and the launcher's focused window. Never dismiss an ANR or retry a test.
-launcher=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN \
-    -c android.intent.category.HOME | tail -n 1 | cut -d/ -f1)
-test -n "$launcher"
 wait_for_launcher() {
-    local stage="$1" start=$SECONDS previous=0 idle_before=0 quiet=0
-    local cpu user nice kernel idle io irq softirq steal rest total delta focus
-    while (( SECONDS - start < 180 )); do
+    local stage="$1" start=$SECONDS previous=0 idle_before=0 quiet=0 report=30
+    local cpu user nice kernel idle io irq softirq steal rest total delta focus home=unknown launcher
+    while (( SECONDS - start < 300 )); do
         read -r cpu user nice kernel idle io irq softirq steal rest < <(adb shell head -n 1 /proc/stat)
         [[ "$cpu" == cpu ]]
         total=$(( user + nice + kernel + idle + io + irq + softirq + steal ))
@@ -42,17 +39,28 @@ wait_for_launcher() {
             quiet=0
         fi
         if (( quiet >= 4 )); then
+            # sys.boot_completed may still resolve HOME to Settings' temporary
+            # FallbackHome. Recheck the component until the real launcher owns focus.
+            home=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN \
+                -c android.intent.category.HOME | tr -d '\r' | tail -n 1)
+            launcher=${home%%/*}
             focus=$(adb shell dumpsys window displays | grep 'mCurrentFocus=' || true)
-            if [[ "$focus" == *" $launcher/"* ]]; then
-                echo "$stage launcher ready after $((SECONDS - start)) s" | tee -a evidence/launcher.txt
+            if [[ "$home" == ?*/?* && "$home" != *FallbackHome && "$launcher" != android &&
+                  "$focus" == *" $launcher/"* ]]; then
+                echo "$stage launcher ready after $((SECONDS - start)) s ($home)" | tee -a evidence/launcher.txt
                 return 0
             fi
+        fi
+        if (( SECONDS - start >= report && delta > 0 )); then
+            echo "$stage waiting at $((SECONDS - start)) s (idle=$(((idle - idle_before) * 100 / delta))% quiet=$quiet home=$home)" \
+                | tee -a evidence/launcher.txt
+            report=$((report + 30))
         fi
         previous=$total
         idle_before=$idle
         sleep 2
     done
-    echo "$stage launcher did not settle" | tee -a evidence/launcher.txt
+    echo "$stage launcher did not settle (quiet=$quiet home=$home)" | tee -a evidence/launcher.txt
     adb shell dumpsys window displays | grep 'mCurrentFocus=' >> evidence/launcher.txt || true
     return 1
 }
