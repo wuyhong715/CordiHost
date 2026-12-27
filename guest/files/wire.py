@@ -25,7 +25,7 @@ def output_port(expected):
     # A virtio-gpu PCI device can finish probing after virtio-serial. Keep the
     # optional port negotiation from racing that enumeration, while returning
     # immediately on AVF guests that do not expose the sysfs directory.
-    deadline = time.monotonic() + 2
+    deadline = time.monotonic() + 10
     while True:
         try:
             for entry in os.listdir(directory):
