@@ -62,6 +62,7 @@ class HostController(
         HostState(
             networkMode = initialNetwork,
             preferGles = prefs.getBoolean("preferGles", true),
+            avfGfxstream = prefs.getBoolean("avfGfxstream", false),
             softwareVirtioGpu = prefs.getBoolean("softwareVirtioGpu", false),
             deviceMemoryMiB = ActivityManager.MemoryInfo().also {
                 context.getSystemService(ActivityManager::class.java).getMemoryInfo(it)
@@ -471,7 +472,7 @@ class HostController(
                 Backend.AVF -> {
                     val host = access.service()
                     service = host
-                    withContext(Dispatchers.IO) { GuestSession(host, instance, current.value) }
+                    withContext(Dispatchers.IO) { GuestSession(context, host, instance, current.value) }
                 }
                 Backend.SOFTWARE -> SoftwareSession(context, instance, current.value,
                     current.value.softwareVirtioGpu)
@@ -623,6 +624,12 @@ class HostController(
         if (current.value.busy || current.value.deleting) return
         prefs.edit { putBoolean("softwareVirtioGpu", enabled) }
         current.update { it.copy(softwareVirtioGpu = enabled) }
+    }
+
+    internal fun avfGfxstream(enabled: Boolean) {
+        if (current.value.busy || current.value.deleting) return
+        prefs.edit { putBoolean("avfGfxstream", enabled) }
+        current.update { it.copy(avfGfxstream = enabled) }
     }
 
     fun requestFrame(force: Boolean) {

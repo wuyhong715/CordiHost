@@ -1,6 +1,7 @@
 package io.github.cordihost.avf;
 
 import android.os.ParcelFileDescriptor;
+import android.view.Surface;
 
 // No shell command, path, executable, VM configuration or arbitrary file argument.
 interface IVirtualMachineHost {
@@ -11,4 +12,9 @@ interface IVirtualMachineHost {
     int diskCapacity(String instance) = 4;
     void deleteDisk(String instance) = 5;
     int fixedCpuLimit() = 6;
+    void setDisplaySurface(in Surface surface) = 7;
+    void clearDisplaySurface() = 8;
+    void startGfxstream(String instance, int memoryMiB, int diskGiB, int cpuCount,
+        boolean internet, int width, int height, int dpi, int refreshRate,
+        in ParcelFileDescriptor console) = 9;
 }

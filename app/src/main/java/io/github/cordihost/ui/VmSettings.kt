@@ -35,7 +35,7 @@ import kotlinx.coroutines.withContext
 internal fun VmResources(
     state: HostState, memory: (Int) -> Unit, disk: (Int) -> Unit, cpu: (Int) -> Unit,
     mode: (NetworkMode) -> Unit, wipe: () -> Unit, usage: () -> NetworkUsage?,
-    softwareVirtioGpu: (Boolean) -> Unit = {}
+    softwareVirtioGpu: (Boolean) -> Unit = {}, avfGfxstream: (Boolean) -> Unit = {}
 ) {
     val editable = !state.busy && !state.deleting
     val context = LocalContext.current
@@ -76,6 +76,14 @@ internal fun VmResources(
             Text("CPU 拓扑", color = TextMain, fontWeight = FontWeight.Medium)
             Choice(listOf(RuntimePolicy.MATCH_HOST, 1), state.processorCount, cpuName, cpu, enabled = editable,
                 modifier = Modifier.background(Ink, RoundedCornerShape(16.dp)))
+        }
+        if (!state.software) {
+            Choice(listOf(false, true), state.avfGfxstream,
+                { if (it) "gfxstream + 宿主 Surface（实验）" else "AVF 兼容显示" }, avfGfxstream,
+                enabled = editable, modifier = Modifier.background(Ink, RoundedCornerShape(16.dp)))
+            Hint(if (state.avfGfxstream)
+                "使用 Android 原生 AVF gfxstream、Vulkan 和宿主显示服务。需要系统提供对应 API，失败时请关闭此开关回到兼容 AVF 启动。"
+                else "使用 vm.json 兼容 AVF 显示路径。gfxstream 只在支持相关 Android API 的设备上可用。")
         }
         HorizontalDivider(color = Line)
         ResourceMenu("系统磁盘", state.volumeGiB,

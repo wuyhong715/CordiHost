@@ -7,10 +7,12 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.system.Os
 import android.system.OsConstants
+import android.view.Surface
 import androidx.annotation.Keep
 import io.github.cordihost.host.ProcessErrors
 import io.github.cordihost.host.RuntimePolicy
 import java.io.File
+import java.io.OutputStream
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -21,7 +23,8 @@ import kotlin.system.exitProcess
 @Keep
 class VirtualMachineHost @Keep constructor(private val context: Context) : IVirtualMachineHost.Stub() {
     private val owner = context.applicationInfo.uid
-    private var active: GuestRun? = null
+    private var active: CancellableRun? = null
+    private val display = AvfDisplayBridge()
     private val fixedLimit by lazy {
         // The virt APEX can be updated independently of the Android SDK.
         // Only parse help, with no config or disk. Check that the installed
@@ -45,6 +48,47 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
     override fun fixedCpuLimit(): Int {
         enforceCaller()
         return fixedLimit
+    }
+
+    override fun setDisplaySurface(surface: Surface) {
+        enforceCaller()
+        display.attach(surface)
+    }
+
+    override fun clearDisplaySurface() {
+        enforceCaller()
+        display.detach()
+    }
+
+    @Synchronized
+    override fun startGfxstream(instance: String, memoryMiB: Int, diskGiB: Int, cpuCount: Int,
+                                internet: Boolean, width: Int, height: Int, dpi: Int,
+                                refreshRate: Int, console: ParcelFileDescriptor) {
+        try {
+            enforceCaller()
+            check(AvfGfxstream.frameworkAvailable()) { "此 Android 版本没有 AVF gfxstream API" }
+            require(memoryMiB in RuntimePolicy.memoryChoices)
+            require(diskGiB in RuntimePolicy.diskChoices)
+            check(active == null) { "已有虚拟机正在运行" }
+            val topology = RuntimePolicy.topology(cpuCount, if (cpuCount > 1) fixedLimit else 1)
+            val run = GfxstreamGuestRun(
+                context, GuestStore(context, instance), memoryMiB, diskGiB, cpuCount, topology, internet, console,
+                AvfDisplaySpec(width, height, dpi, refreshRate)
+            )
+            active = run
+            thread(name = "avf-gfxstream-owner") {
+                try {
+                    run.boot()
+                } finally {
+                    synchronized(this@VirtualMachineHost) { active = null }
+                    display.detach()
+                    run.close()
+                }
+            }
+        } catch (e: Exception) {
+            console.close()
+            throw e
+        }
     }
 
     private fun enforceCaller() {
@@ -109,6 +153,7 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
                     run.boot()
                 } finally {
                     synchronized(this@VirtualMachineHost) { active = null }
+                    display.detach()
                     run.close()
                 }
             }
@@ -146,6 +191,11 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
         exitProcess(0)
     }
 
+    private interface CancellableRun {
+        fun cancel()
+        fun close()
+    }
+
     private class GuestRun(
         val store: GuestStore,
         val memoryMiB: Int,
@@ -153,16 +203,16 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
         val topology: String,
         val internet: Boolean,
         val console: ParcelFileDescriptor
-    ) {
+    ) : CancellableRun {
         private val cancelled = AtomicBoolean(false)
         @Volatile private var child: java.lang.Process? = null
 
-        fun cancel() {
+        override fun cancel() {
             cancelled.set(true)
             child?.destroyForcibly()
         }
 
-        fun close() {
+        override fun close() {
             cancel()
             runCatching { Os.shutdown(console.fileDescriptor, OsConstants.SHUT_RDWR) }
             console.close()
@@ -218,6 +268,111 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
                 } catch (e: Exception) {
                     runCatching { status("FAIL", (e.message ?: "AVF 启动失败").take(512)) }
                 }
+            }
+        }
+    }
+
+    private class GfxstreamGuestRun(
+        val context: Context,
+        val store: GuestStore,
+        val memoryMiB: Int,
+        val diskGiB: Int,
+        val cpuCount: Int,
+        val topology: String,
+        val internet: Boolean,
+        val console: ParcelFileDescriptor,
+        val display: AvfDisplaySpec
+    ) : CancellableRun {
+        private val cancelled = AtomicBoolean(false)
+        @Volatile private var vm: AvfGfxstreamRunner.Console? = null
+        @Volatile private var fallbackProcess: java.lang.Process? = null
+
+        override fun cancel() {
+            cancelled.set(true)
+            vm?.close?.invoke()
+            fallbackProcess?.destroyForcibly()
+        }
+
+        override fun close() {
+            cancel()
+            runCatching { Os.shutdown(console.fileDescriptor, OsConstants.SHUT_RDWR) }
+            console.close()
+        }
+
+        fun boot() {
+            val writer = ParcelFileDescriptor.AutoCloseOutputStream(
+                ParcelFileDescriptor.dup(console.fileDescriptor)
+            )
+            writer.use {
+                var prepared: File? = null
+                try {
+                    val config = store.prepare(memoryMiB, diskGiB, internet) { text ->
+                        val body = Base64.getEncoder().encodeToString(text.toByteArray())
+                        writer.write("CH1 PREP $body\n".toByteArray())
+                    }
+                    prepared = config
+                    val root = checkNotNull(config.parentFile)
+                    val image = context.assets.open("guest/manifest.json").bufferedReader().use {
+                        GuestImage.parse(it.readText())
+                    }
+                    writer.write("CH1 BOOT ${Base64.getEncoder().encodeToString("CordiHost gfxstream".toByteArray())}\n".toByteArray())
+                    val runner = AvfGfxstreamRunner(
+                        context = context,
+                        root = root,
+                        params = image.params,
+                        memoryMiB = memoryMiB,
+                        cpuCount = cpuCount,
+                        topology = topology,
+                        internet = internet,
+                        display = display
+                    )
+                    val console = runner.start()
+                    vm = console
+                    thread(name = "avf-gfxstream-console-in", isDaemon = true) {
+                        runCatching {
+                            val peer = ParcelFileDescriptor.dup(this@GfxstreamGuestRun.console.fileDescriptor)
+                            ParcelFileDescriptor.AutoCloseInputStream(peer).use { input ->
+                                input.copyTo(console.input)
+                            }
+                        }
+                        runCatching { console.input.close() }
+                    }
+                    console.output.copyTo(writer, 32768)
+                } catch (e: Exception) {
+                    if (!cancelled.get()) {
+                        if (prepared != null && runCompatible(prepared, writer)) return
+                        val body = Base64.getEncoder().encodeToString(
+                            (e.message ?: "AVF gfxstream 启动失败").take(512).toByteArray()
+                        )
+                        writer.write("CH1 FAIL $body\n".toByteArray())
+                    }
+                }
+            }
+        }
+
+        private fun runCompatible(config: File, writer: OutputStream): Boolean {
+            val process = runCatching {
+                ProcessBuilder(VM, "run", "--name", "CordiHost", "--cpu-topology", topology,
+                    "--log", "/dev/null", config.path).start()
+            }.getOrNull() ?: return false
+            fallbackProcess = process
+            try {
+                thread(name = "avf-gfxstream-fallback-console-in", isDaemon = true) {
+                    runCatching {
+                        val peer = ParcelFileDescriptor.dup(console.fileDescriptor)
+                        ParcelFileDescriptor.AutoCloseInputStream(peer).use { input ->
+                            input.copyTo(process.outputStream)
+                        }
+                    }
+                    if (process.isAlive) process.destroyForcibly()
+                }
+                process.inputStream.use { it.copyTo(writer, 32768) }
+                return process.waitFor() == 0 && !cancelled.get()
+            } catch (_: Exception) {
+                return false
+            } finally {
+                fallbackProcess = null
+                if (process.isAlive) process.destroyForcibly()
             }
         }
     }

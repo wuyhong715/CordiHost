@@ -479,7 +479,7 @@ private fun Details(
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             VmResources(state, host::memory, host::diskSize, host::cpu, host::networkMode, wipe, host::networkUsage,
-                host::softwareVirtioGpu)
+                host::softwareVirtioGpu, host::avfGfxstream)
             Section("桌面图形") {
                 GraphicsControls(host, state)
                 if (state.activeGuest) PerformancePanel(host)

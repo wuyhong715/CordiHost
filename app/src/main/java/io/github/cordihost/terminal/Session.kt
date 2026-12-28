@@ -147,7 +147,7 @@ abstract class LinuxSession : Session(true) {
 
 }
 
-class GuestSession(service: IVirtualMachineHost, instance: String, state: HostState) : LinuxSession() {
+class GuestSession(context: Context, service: IVirtualMachineHost, instance: String, state: HostState) : LinuxSession() {
     private val connection: ParcelFileDescriptor
     private val input: ParcelFileDescriptor.AutoCloseInputStream
     override val output: OutputStream
@@ -156,8 +156,15 @@ class GuestSession(service: IVirtualMachineHost, instance: String, state: HostSt
         val (local, peer) = ParcelFileDescriptor.createSocketPair()
         try {
             peer.use {
-                service.start(instance, state.memory, state.diskGiB, state.cpuCount,
-                    state.networkMode == NetworkMode.INTERNET, it)
+                if (state.avfGfxstream) {
+                    val metrics = context.resources.displayMetrics
+                    service.startGfxstream(instance, state.memory, state.diskGiB, state.cpuCount,
+                        state.networkMode == NetworkMode.INTERNET, metrics.widthPixels, metrics.heightPixels,
+                        metrics.densityDpi, 60, it)
+                } else {
+                    service.start(instance, state.memory, state.diskGiB, state.cpuCount,
+                        state.networkMode == NetworkMode.INTERNET, it)
+                }
             }
             connection = local
             input = ParcelFileDescriptor.AutoCloseInputStream(local)
