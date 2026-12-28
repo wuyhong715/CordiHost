@@ -153,25 +153,41 @@ class GuestSession(context: Context, service: IVirtualMachineHost, instance: Str
     override val output: OutputStream
 
     init {
-        val (local, peer) = ParcelFileDescriptor.createSocketPair()
-        try {
-            peer.use {
-                if (state.avfGfxstream) {
-                    val metrics = context.resources.displayMetrics
-                    service.startGfxstream(instance, state.memory, state.diskGiB, state.cpuCount,
-                        state.networkMode == NetworkMode.INTERNET, metrics.widthPixels, metrics.heightPixels,
-                        metrics.densityDpi, 60, it)
-                } else {
-                    service.start(instance, state.memory, state.diskGiB, state.cpuCount,
-                        state.networkMode == NetworkMode.INTERNET, it)
+        val local = start(service, context, instance, state)
+        connection = local
+        input = ParcelFileDescriptor.AutoCloseInputStream(local)
+        output = ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(local.fileDescriptor))
+    }
+
+    private fun start(service: IVirtualMachineHost, context: Context, instance: String,
+                      state: HostState): ParcelFileDescriptor {
+        fun open(gfxstream: Boolean): ParcelFileDescriptor {
+            val (local, peer) = ParcelFileDescriptor.createSocketPair()
+            try {
+                peer.use {
+                    if (gfxstream) {
+                        val metrics = context.resources.displayMetrics
+                        service.startGfxstream(instance, state.memory, state.diskGiB, state.cpuCount,
+                            state.networkMode == NetworkMode.INTERNET, metrics.widthPixels,
+                            metrics.heightPixels, metrics.densityDpi, 60, it)
+                    } else {
+                        service.start(instance, state.memory, state.diskGiB, state.cpuCount,
+                            state.networkMode == NetworkMode.INTERNET, it)
+                    }
                 }
+                return local
+            } catch (e: Exception) {
+                local.close()
+                throw e
             }
-            connection = local
-            input = ParcelFileDescriptor.AutoCloseInputStream(local)
-            output = ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(local.fileDescriptor))
-        } catch (e: Exception) {
-            local.close()
-            throw e
+        }
+        return try {
+            open(state.avfGfxstream)
+        } catch (gfxFailure: Exception) {
+            if (!state.avfGfxstream) throw gfxFailure
+            // Devices without the hidden framework gfxstream classes can still
+            // use the established vm.json AVF path in the same session.
+            open(false)
         }
     }
 
