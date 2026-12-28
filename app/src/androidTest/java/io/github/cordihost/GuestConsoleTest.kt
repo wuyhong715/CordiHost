@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.Surface
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -530,6 +531,13 @@ class GuestConsoleTest {
         override fun stop() = close()
         override fun destroy() = close()
         override fun close() { socket?.close() }
+        override fun setDisplaySurface(surface: Surface) = Unit
+        override fun clearDisplaySurface() = Unit
+
+        override fun startGfxstream(instance: String, memoryMiB: Int, diskGiB: Int, cpuCount: Int,
+                                    internet: Boolean, width: Int, height: Int, dpi: Int,
+                                    refreshRate: Int, console: ParcelFileDescriptor) =
+            start(instance, memoryMiB, diskGiB, cpuCount, internet, console)
 
         override fun start(instance: String, memoryMiB: Int, diskGiB: Int, cpuCount: Int,
                            internet: Boolean, console: ParcelFileDescriptor) {
