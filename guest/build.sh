@@ -17,7 +17,7 @@ packages=(
     # Keep the Xvfb compatibility desktop, and add the Mesa/DRM userspace
     # needed for the opt-in virtio-gpu Xorg profile.  The profile is selected
     # only after the guest sees a matching DRM card and render node.
-    libgl1 libgl1-mesa-dri libegl1-mesa libgbm1 libglx-mesa0 mesa-utils
+    libgl1 libgl1-mesa-dri libegl1 libgbm1 libglx-mesa0 mesa-utils
     mesa-vulkan-drivers vulkan-tools xserver-xorg-core xserver-xorg-video-modesetting xserver-xorg-legacy
     libx11-xcb1 libxcb-dri3-0 libxcb-present0 libxcb-glx0 libxshmfence1
     libxcb-shm0 libturbojpeg0 python3 python3-pil python3-xlib python3-gi gir1.2-gtk-3.0
