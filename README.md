@@ -4,7 +4,9 @@
 
 CordiHost 把一台 Debian 13 电脑装进 Android。手机竖着用手指操作，横过来接键盘和鼠标，打开的文件、窗口和终端都留在同一次会话中。可在虚拟机里安装 Linux 软件、写代码、运行本地服务，也可以把 Codex、Claude Code 等 Agent 作为普通 Linux 程序使用。宿主独立开发，不绑定模型或 Agent。
 
-**0.5.0** 支持限时锁屏运行和 Android 端 OpenGL ES 桌面合成。工作区的闪电按钮可以给本次会话设置唤醒时长。桌面设置可切换「GPU 优先」和「兼容模式」，查看渲染器、纹理上传量和提交耗时。[如何读数和复测](docs/performance.md)
+**0.7.0** 支持限时锁屏运行、Android 端 OpenGL ES 桌面合成和 AVF gfxstream 实验路径。工作区的闪电按钮可以给本次会话设置唤醒时长。桌面设置可切换「GPU 优先」和「兼容模式」，查看渲染器、纹理上传量和提交耗时。[如何读数和复测](docs/performance.md)
+
+首次公开发布请参阅[发布指南](docs/releasing.md)。
 
 <p align="center">
   <a href="docs/workspace.webp"><img src="docs/workspace.webp" width="14%" alt="CordiHost 工作区"></a>
@@ -60,9 +62,11 @@ CordiHost 把一台 Debian 13 电脑装进 Android。手机竖着用手指操作
 
 「桌面设置」和「环境设置 → 桌面图形」默认使用「GPU 优先」。宿主用独立显示层和 OpenGL ES 纹理合成 Debian 桌面，局部更新只上传变化区域。捏合、平移和适应屏幕可复用纹理。软件模拟与自托管 AVF 共用这一显示路径，已有系统盘也能使用。
 
-如果出现黑屏、驱动异常或耗电增加，可以随时选「兼容模式」使用 Android Canvas。初始化或提交失败时会自动回退。实际渲染器可在桌面设置中查看。SwiftShader 等软件渲染器仍由 CPU 执行。此加速覆盖手机端的应用画面显示，Debian 内仍由 Xvfb 运行桌面。
+如果出现黑屏、驱动异常或耗电增加，可以随时选「兼容模式」使用 Android Canvas。初始化或提交失败时会自动回退。实际渲染器可在桌面设置中查看。SwiftShader 等软件渲染器仍由 CPU 执行。兼容路径由 Debian 内的 Xvfb 运行桌面，支持 AVF gfxstream 的设备会按下一节尝试 Xorg modesetting 原生 Surface。
 
-ARM64 QEMU smoke 会额外挂载一个 `virtio-gpu-pci` 设备验证来宾 DRM 链路。系统盘的 initramfs 预加载 `virtio_gpu` DRM 驱动，`cordi` 用户加入 `video` 和 `render` 组。来宾只在同一个 virtio-gpu 驱动同时提供 DRM card、匹配的 render 节点和 `/dev/dri` 字符设备时发布 `virtio-gpu-v1`，性能面板会显示这一状态。软件模拟的「虚拟机资源」里可选择「virtio-gpu（实验）」来挂载同一设备，默认仍保持稳定的专用显示 virtio-serial 通道。部分 Termux headless QEMU 组合会让两个设备的专用显示端口无法枚举，遇到启动失败时切回「兼容显示」。启用后仍会通过 `virtio-gpu-v1` 能力确认 DRM 节点。这是 Linux GPU 加速的 2D 设备闭环，桌面仍由 Xvfb 抓图，尚未切换到 Xorg、VirGL、Vulkan 或 GPU 直通。AVF 设备是否提供 virtio-gpu 取决于设备厂商的虚拟机配置。
+ARM64 QEMU smoke 会额外挂载一个 `virtio-gpu-pci` 设备验证来宾 DRM 链路。系统盘的 initramfs 预加载 `virtio_gpu` DRM 驱动，`cordi` 用户加入 `video` 和 `render` 组。来宾把 DRM、Xorg modesetting、EGL、GLX 和 Vulkan 用户态组件分别声明为能力，只有匹配的 DRM card、render 节点和 `/dev/dri` 字符设备存在时才会发布对应标记。性能面板会分别显示这些状态，组件存在不等于每个应用已经成功创建图形上下文。
+
+AVF 的「gfxstream + 宿主 Surface（实验）」会在能力标记齐全时尝试 Xorg modesetting，并把 crosvm 的原生显示 Surface 交给 Android 渲染。Xorg 成功连接后才报告原生 Surface 已启用。宿主 Surface、DRM 节点或 Xorg 初始化失败时，来宾会清除原生配置并回退到 Xvfb 帧传输，Android 端仍可使用 OpenGL ES 合成。软件模拟和不支持 gfxstream 的 AVF 继续使用兼容显示路径。AVF 设备是否提供 virtio-gpu 和 gfxstream 取决于设备厂商的虚拟机配置。
 
 ### 触屏、键鼠和中文
 

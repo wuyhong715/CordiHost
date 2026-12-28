@@ -64,6 +64,17 @@ internal fun GraphicsControls(host: HostController, state: HostState) {
     if (state.virtioGpuAvailable) {
         Hint("来宾 virtio-gpu DRM 已连接 · 可供 Linux 图形应用使用")
     }
+    if (state.activeGuest) {
+        fun mark(value: Boolean) = if (value) "可用" else "未检测到"
+        val native = when {
+            state.nativeDisplayFailed -> "已回退兼容桌面"
+            state.nativeDisplayActive -> "已启用"
+            state.nativeDisplayAvailable -> "待启动验证"
+            else -> "不可用"
+        }
+        Hint("来宾图形能力 · DRM ${mark(state.drmAvailable)} · EGL 用户态 ${mark(state.eglAvailable)}\n" +
+            "Vulkan 用户态 ${mark(state.vulkanAvailable)} · 原生 Surface $native")
+    }
     Hint("加速手机端的桌面合成和缩放。Linux 应用内的 3D 渲染仍由来宾处理。画面异常时可随时切换到兼容模式。")
 }
 

@@ -97,7 +97,7 @@ class PerformanceTest {
             ConsoleCodec.legacy(ConsoleCodec.chunk("NETRX", 1, bytes, 2)))
         assertSame(legacy, ConsoleCodec.legacy(legacy))
         assertFalse(ConsoleCodec.interactive(sent))
-        for (kind in listOf("VIEW", "FRAME", "X", "TABIN", "IN", "UNWATCH")) {
+        for (kind in listOf("VIEW", "FRAME", "X", "TABIN", "IN", "UNWATCH", "NATIVEOFF")) {
             assertTrue(ConsoleCodec.interactive(ConsoleCodec.guest(kind)))
         }
     }

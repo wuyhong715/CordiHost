@@ -21,7 +21,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -156,12 +155,11 @@ private fun Home(
     stop: () -> Unit, allowRoot: () -> Unit, agent: () -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 680.dp
         Column(
-            Modifier.widthIn(max = 1000.dp).fillMaxSize().align(Alignment.TopCenter)
-                .verticalScroll(rememberScrollState()).padding(horizontal = if (wide) 32.dp else 20.dp)
+            Modifier.widthIn(max = 720.dp).fillMaxSize().align(Alignment.TopCenter)
+                .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)
                 .padding(top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Brand()
@@ -169,84 +167,55 @@ private fun Home(
                 PowerAction(host, compact = this@BoxWithConstraints.maxWidth < 370.dp)
                 IconAction(Glyph.Gear, "环境设置", settings)
             }
-            val workspace = @Composable {
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    RuntimeCard(state, { launch(it, null) }, stop)
-                    if (state.workstation || (!state.busy && !state.deleting &&
-                            (state.selection == Backend.AVF || state.selection == Backend.SOFTWARE))) {
-                        AppDock { id -> launch(true, id) }
+            RuntimeCard(state, { launch(it, null) }, stop)
+            Choice(
+                Preference.entries, state.preference, {
+                    when (it) {
+                        Preference.AUTO -> "自动"
+                        Preference.AVF -> "仅 AVF"
+                        Preference.SOFTWARE -> "软件模拟"
+                        Preference.NATIVE -> "本机"
                     }
-                    Choice(
-                        Preference.entries, state.preference, {
-                            when (it) {
-                                Preference.AUTO -> "自动"
-                                Preference.AVF -> "仅 AVF"
-                                Preference.SOFTWARE -> "软件模拟"
-                                Preference.NATIVE -> "本机"
-                            }
-                        }, host::preference, enabled = !state.busy && !state.deleting
-                    )
-                    if (!state.busy && !state.deleting && state.selection !in listOf(Backend.SOFTWARE, Backend.AVF)) {
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                            .background(Surface).clickable { host.preference(Preference.SOFTWARE) }.padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Mark(Glyph.Desktop, Modifier.size(25.dp), Mint)
-                            Column(Modifier.weight(1f).padding(horizontal = 13.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("使用 Debian 桌面", color = TextMain, fontWeight = FontWeight.Medium)
-                                Text("软件模拟无需 Shizuku，速度较慢。", color = Muted, fontSize = 13.sp)
-                            }
-                            Mark(Glyph.Next, Modifier.size(17.dp), Muted)
-                        }
-                    }
-                    if (state.error != null || state.fallback != null) {
-                        Text(state.error ?: "AVF 启动失败，已使用本机终端。\n${state.fallback}",
-                            color = if (state.error != null) Alert else Warm, fontSize = 14.sp)
-                    }
-                }
-            }
-            val checks = @Composable {
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    if (state.software) {
-                        Section("Debian 电脑") {
-                            CapabilityRow(Glyph.Desktop, "图形桌面", "触屏 · 键鼠", true)
-                            HorizontalDivider(color = Line)
-                            CapabilityRow(Glyph.Cpu, "处理器", "软件模拟 · ${state.processorCount} 核", true)
-                            HorizontalDivider(color = Line)
-                            CapabilityRow(Glyph.Folder, "系统盘", if (state.disk == true) "已创建" else "应用私有空间", true)
-                            Hint("无需 Shizuku。首次启动要解压系统，建议预留 3 GiB 以上。模拟运行较慢且耗电，卸载或清除数据会删除该磁盘。")
-                        }
-                    } else Prerequisites(state, host, allowRoot)
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surface)
-                            .clickable(onClick = agent).padding(horizontal = 15.dp, vertical = 15.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Mark(Glyph.Link, tint = Mint)
-                        Text("Agent 与目录", Modifier.weight(1f).padding(start = 12.dp), fontSize = 15.sp, color = TextMain)
-                        Text(if (state.bridgeEnabled) "已连接" else "CLI · MCP", color = if (state.bridgeEnabled) Mint else Muted,
-                            fontSize = 13.sp, modifier = Modifier.padding(end = 6.dp))
-                        Mark(Glyph.Next, Modifier.size(17.dp), Muted)
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = settings)
-                            .padding(horizontal = 5.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Mark(Glyph.Info, tint = Muted)
-                        Text("资源配置与诊断", Modifier.weight(1f).padding(start = 12.dp), fontSize = 15.sp, color = Muted)
-                        Mark(Glyph.Next, Modifier.size(17.dp), Muted)
-                    }
-                }
-            }
-            if (wide) Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                Box(Modifier.weight(1f)) { workspace() }
-                Box(Modifier.weight(1f)) { checks() }
+                }, host::preference, enabled = !state.busy && !state.deleting
+            )
+            if (state.software) {
+                CompactStatus("Debian 桌面", "软件模拟 · ${state.processorCount} 核 · ${state.volumeGiB} GiB", Glyph.Desktop)
             } else {
-                workspace()
-                checks()
+                Prerequisites(state, host, allowRoot)
             }
+            if (state.error != null || state.fallback != null) {
+                Text(state.error ?: "AVF 启动失败，已使用本机终端。\n${state.fallback}",
+                    color = if (state.error != null) Alert else Warm, fontSize = 14.sp, lineHeight = 20.sp)
+            }
+            CompactAction(Glyph.Link, "Agent 与目录",
+                if (state.bridgeEnabled) "本次会话已连接" else "CLI · MCP", agent, state.bridgeEnabled)
+            CompactAction(Glyph.Info, "资源配置与诊断", "内存、网络、磁盘和图形", settings)
         }
+    }
+}
+
+@Composable
+private fun CompactStatus(title: String, detail: String, glyph: Glyph) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Mark(glyph, tint = Muted)
+        Column(Modifier.padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(detail, color = Muted, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+private fun CompactAction(glyph: Glyph, title: String, detail: String, onClick: () -> Unit, active: Boolean = false) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)
+        .padding(horizontal = 4.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Mark(glyph, tint = if (active) Mint else Muted)
+        Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(detail, color = if (active) Mint else Muted, fontSize = 13.sp)
+        }
+        Mark(Glyph.Next, Modifier.size(17.dp), Muted)
     }
 }
 
@@ -291,80 +260,67 @@ private fun RuntimeCard(state: HostState, launch: (Boolean) -> Unit, stop: () ->
         Phase.STOPPING -> "停止中"
         Phase.FAILED -> "会话已结束"
     }
-    BoxWithConstraints(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF223F3B), Color(0xFF172D2D), Color(0xFF19272A))))
-            .border(1.dp, Color(0xFF35534D), RoundedCornerShape(26.dp))
-    ) {
-        val small = maxWidth < 315.dp
-        val illustration = Modifier.width(if (small) 109.dp else 151.dp).aspectRatio(180f / 166f)
-            .align(Alignment.TopEnd).offset(x = if (small) 6.dp else 2.dp, y = 10.dp)
-        if (guest) Computer(illustration) else Layers(illustration)
-        Column(Modifier.fillMaxWidth().padding(if (small) 17.dp else 22.dp)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surface)
+        .padding(horizontal = 18.dp, vertical = 17.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Indicator(status, if (active) Mint else Color(0xFFB4CCC6))
-            Spacer(Modifier.height(15.dp))
-            Text(
-                if (guest) "Debian 13" else if (backend != null) "本机终端" else "工作区",
-                Modifier.fillMaxWidth(.64f), color = TextMain, fontSize = if (small) 25.sp else 29.sp,
-                lineHeight = 37.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-.6).sp
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                when {
-                    state.software -> "软件模拟  ·  ARM64"
-                    guest -> "自托管 AVF  ·  ARM64"
-                    backend == null -> "自动选择环境"
-                    else -> "${state.localShell}  ·  PTY"
-                },
-                color = Color(0xFFB8CFCC), fontSize = 14.sp
-            )
-            Spacer(Modifier.height(32.dp))
-            Text(
-                when {
-                    guest -> "独立内核  ·  ${state.memory} MiB 内存  ·  ${state.volumeGiB} GiB 磁盘"
-                    backend == null -> "优先使用设备的虚拟化能力"
-                    else -> "共享 Android 内核  ·  应用权限运行"
-                }, color = Color(0xFFC3D6D3), fontSize = 13.sp, lineHeight = 20.sp
-            )
-            state.installPercent?.let { done ->
-                Spacer(Modifier.height(14.dp))
-                LinearProgressIndicator(progress = { done / 100f }, modifier = Modifier.fillMaxWidth(),
-                    color = Mint, trackColor = Line)
+            Spacer(Modifier.weight(1f))
+            Text(if (guest) "Debian 13" else if (backend != null) "本机终端" else "工作区",
+                color = Muted, fontSize = 13.sp)
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(if (guest) "Linux 工作区" else if (backend != null) state.localShell else "准备环境",
+            color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(5.dp))
+        Text(when {
+            state.software -> "软件模拟 · ARM64"
+            guest -> "自托管 AVF · ARM64"
+            backend == null -> "自动选择环境"
+            else -> "共享 Android 内核 · 应用权限运行"
+        }, color = Muted, fontSize = 14.sp)
+        Spacer(Modifier.height(16.dp))
+        Text(when {
+            guest -> "${state.memory} MiB 内存 · ${state.volumeGiB} GiB 磁盘"
+            backend == null -> "优先使用设备的虚拟化能力"
+            else -> "共享 Android 内核 · PTY"
+        }, color = Muted, fontSize = 13.sp)
+        state.installPercent?.let { done ->
+            Spacer(Modifier.height(12.dp))
+            LinearProgressIndicator(progress = { done / 100f }, modifier = Modifier.fillMaxWidth(),
+                color = Mint, trackColor = Line)
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = { launch(guest) },
+                enabled = active || (!state.busy && backend != null && !state.deleting),
+                modifier = Modifier.weight(1f).heightIn(min = 50.dp), shape = RoundedCornerShape(13.dp),
+                colors = ButtonDefaults.buttonColors(disabledContainerColor = Color(0xFF304B47),
+                    disabledContentColor = Color(0xFFCCDEDB))
+            ) {
+                if (state.busy && !active) CircularProgressIndicator(
+                    Modifier.size(16.dp), color = Mint, strokeWidth = 2.dp
+                ) else Mark(if (guest) Glyph.Desktop else Glyph.Terminal, Modifier.size(18.dp))
+                Spacer(Modifier.width(9.dp))
+                Text(callToAction, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
             }
-            Spacer(Modifier.height(17.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = { launch(guest) },
-                    enabled = active || (!state.busy && backend != null && !state.deleting),
-                    modifier = Modifier.weight(1f).heightIn(min = 54.dp), shape = RoundedCornerShape(15.dp),
-                    colors = ButtonDefaults.buttonColors(disabledContainerColor = Color(0xFF304B47),
-                        disabledContentColor = Color(0xFFCCDEDB))
-                ) {
-                    if (state.busy && !active) CircularProgressIndicator(
-                        Modifier.size(16.dp), color = Mint, strokeWidth = 2.dp
-                    ) else Mark(if (guest) Glyph.Desktop else Glyph.Terminal, Modifier.size(19.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Text(callToAction, fontSize = if (state.busy && !active) 14.sp else 16.sp,
-                        lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
-                }
-                if (state.busy && (state.phase != Phase.STOPPING || state.ableToForceStop)) {
-                    IconAction(Glyph.Stop, "停止会话", stop,
-                        Modifier.size(54.dp).background(Color(0xFF384747), RoundedCornerShape(15.dp)), Alert)
-                }
+            if (state.busy && (state.phase != Phase.STOPPING || state.ableToForceStop)) {
+                IconAction(Glyph.Stop, "停止会话", stop,
+                    Modifier.size(50.dp).background(Color(0xFF2A3335), RoundedCornerShape(13.dp)), Alert)
             }
-            if (guest && state.busy && !active && state.phase != Phase.STOPPING) {
-                Text(if (state.installPercent != null)
-                    "首次启动需要解压和校验系统，下次将直接使用这块磁盘。"
-                    else if (state.software) "正在用手机处理器模拟 ARM64，启动可能需要几分钟。" else "正在等待 Linux 控制台就绪。",
-                    Modifier.padding(top = 12.dp), color = Muted, fontSize = 13.sp, lineHeight = 20.sp)
-            }
-            if (guest && backend != null && (active || !state.busy)) {
-                TextButton({ launch(false) }, Modifier.fillMaxWidth().padding(top = 6.dp),
-                    enabled = !state.deleting, shape = RoundedCornerShape(12.dp)) {
-                    Mark(Glyph.Terminal, Modifier.size(19.dp))
-                    Spacer(Modifier.width(9.dp))
-                    Text(if (active) "进入终端" else "启动到终端")
-                }
+        }
+        if (guest && state.busy && !active && state.phase != Phase.STOPPING) {
+            Text(if (state.installPercent != null)
+                "首次启动需要解压和校验系统，下次将直接使用这块磁盘。"
+                else if (state.software) "正在用手机处理器模拟 ARM64，启动可能需要几分钟。" else "正在等待 Linux 控制台就绪。",
+                Modifier.padding(top = 11.dp), color = Muted, fontSize = 13.sp, lineHeight = 20.sp)
+        }
+        if (guest && backend != null && (active || !state.busy)) {
+            TextButton({ launch(false) }, Modifier.fillMaxWidth().padding(top = 3.dp),
+                enabled = !state.deleting, shape = RoundedCornerShape(10.dp)) {
+                Mark(Glyph.Terminal, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (active) "进入终端" else "启动到终端")
             }
         }
     }

@@ -312,6 +312,9 @@ try:
                      b"&& echo VIRTIO-''GPU-2D-PASS\r")
         expect_output(b'VIRTIO-GPU-2D-PASS')
         print('virtio-gpu DRM card and render node passed', flush=True)
+        assert {b'drm-v1', b'drm-xorg-v1', b'egl-userspace-v1', b'glx-userspace-v1',
+                b'vulkan-userspace-v1'} <= set(caps), caps
+        print('Mesa, Xorg modesetting and Vulkan userspace markers passed', flush=True)
     else:
         print('virtio-gpu DRM unavailable in this QEMU runner; retained Xvfb fallback', flush=True)
     second = struct.pack('!I', 2)

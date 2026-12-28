@@ -67,6 +67,10 @@ internal fun DesktopPanel(
         host.desktop.map { frame -> frame?.let { it.width to it.height } }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = host.desktop.value?.let { it.width to it.height })
     val ready = geometry?.let { mode.matches(it.first, it.second) } == true
+    // A capability advertises the supported profile. Xorg still confirms it
+    // at runtime, and a failure switches back to the frame transport.
+    val nativeDisplay = state.nativeDisplayAvailable && !state.nativeDisplayFailed
+    val surfaceReady = nativeDisplay || ready
     var surface by remember { mutableStateOf<DesktopSurface?>(null) }
     var sheet by rememberSaveable(state.runId) { mutableStateOf<DesktopSheet?>(null) }
     var input by rememberSaveable(state.runId) { mutableStateOf(false) }
@@ -115,7 +119,18 @@ internal fun DesktopPanel(
             consumed()
         }
     }
-    LaunchedEffect(lifecycle, mode, state.workstation) {
+    LaunchedEffect(lifecycle, mode, state.workstation, nativeDisplay) {
+        if (nativeDisplay) {
+            // Queue the selected mode before the first FRAME. The guest
+            // applies VIEW before opening Xorg, so native scanout and input
+            // coordinates use the same desktop geometry as the fallback path.
+            host.desktopMode(mode)
+            // The first frame command starts the guest Xorg profile. Native
+            // Surface consumes the resulting scanout and ignores the pixels.
+            host.requestFrame(true)
+            host.desktopHidden()
+            return@LaunchedEffect
+        }
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             host.desktopMode(mode)
             var force = true
@@ -135,8 +150,9 @@ internal fun DesktopPanel(
             }
         }
     }
-    LaunchedEffect(lifecycle, surface, mode, state.workstation, pad) {
+    LaunchedEffect(lifecycle, surface, mode, state.workstation, pad, nativeDisplay) {
         val view = surface ?: return@LaunchedEffect
+        if (nativeDisplay) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             host.desktop.collect { image ->
                 if (image != null && mode.matches(image.width, image.height)) {
@@ -199,11 +215,15 @@ internal fun DesktopPanel(
                 }
             }
             Box(Modifier.fillMaxWidth().weight(1f).clipToBounds(), contentAlignment = Alignment.Center) {
-                if (ready) {
+                if (surfaceReady) {
                     AndroidView(
                         factory = { DesktopSurface(it, host).also { created -> surface = created } },
                         modifier = Modifier.fillMaxSize().semantics { contentDescription = "Linux 桌面" },
-                        update = { it.accelerate(state.preferGles) },
+                        update = {
+                            it.accelerate(state.preferGles && !nativeDisplay)
+                            it.nativeDisplay(nativeDisplay)
+                            it.trackpad(pad)
+                        },
                         onRelease = { if (surface === it) surface = null }
                     )
                 } else {
@@ -231,7 +251,7 @@ internal fun DesktopPanel(
                             color = Muted, fontSize = 14.sp)
                     }
                 }
-                if (ready && state.desktopError == null) opening?.let { id ->
+                if (surfaceReady && state.desktopError == null) opening?.let { id ->
                     LaunchIndicator(id, host, Modifier.align(Alignment.BottomCenter)) { opening = null }
                 }
                 state.desktopError?.let { message ->

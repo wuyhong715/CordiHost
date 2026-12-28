@@ -21,7 +21,7 @@ MODES = ((1024, 640), (720, 1024), (800, 600), (1280, 800), (1600, 900), (1920, 
          (720, 1200), (1440, 640))
 APPS = frozenset('files share editor images archive tasks calculator apps software terminal'.split())
 WINDOW_COMMANDS = (b'FOCUS', b'MAXIMIZE', b'RESTORE', b'MINIMIZE')
-COMMANDS = (b'FRAME', b'UNWATCH', b'VIEW', b'X', b'APP', b'WINDOWS', b'TEXT', b'SUBMIT', b'CLIPREAD', b'OPENFILE') + WINDOW_COMMANDS
+COMMANDS = (b'FRAME', b'UNWATCH', b'VIEW', b'X', b'APP', b'WINDOWS', b'TEXT', b'SUBMIT', b'CLIPREAD', b'OPENFILE', b'NATIVEOFF') + WINDOW_COMMANDS
 VIEWERS = {b'editor': '/usr/bin/mousepad', b'images': '/usr/bin/ristretto'}
 CLIP_LIMIT = 8192
 DEVNULL = subprocess.DEVNULL
@@ -243,6 +243,7 @@ class Desktop:
         self.encoder = None
         self.frames = queue.Queue(maxsize=1)
         self.pointer_position = None
+        self.native_display = False
         self.mode = MODES[0]
         self.atoms = {}
         self.backgrounds = OrderedDict()
@@ -341,6 +342,15 @@ class Desktop:
                     if kind == b'FRAME':
                         self.watch_until = None
                         self.painted = False
+                        if self.native_display:
+                            # Xorg can connect and still fail while applying
+                            # the requested mode or initializing capture.
+                            # Drop the failed Xorg server so the next frame
+                            # request can open the durable Xvfb path.
+                            self.native_display = False
+                            os.environ.pop('CORDI_NATIVE_DISPLAY', None)
+                            self._drop_display()
+                            self.emit(b'NATIVEFAIL', 'Xorg modesetting 初始化失败，已回退 Xvfb'.encode())
                         self.emit(b'ERROR', str(error).encode()[:512])
                     else:
                         self.emit(b'DESKERR', str(error).encode()[:512])
@@ -357,6 +367,13 @@ class Desktop:
                 self.mode = mode
             elif mode != self.mode:
                 self.resize(mode)
+        elif kind == b'NATIVEOFF':
+            # Android could not attach the crosvm Surface. This normally
+            # arrives before the first FRAME, so the next open() selects Xvfb.
+            # Clearing the marker also prevents a later reconnect from
+            # repeatedly attempting the known-bad profile.
+            os.environ.pop('CORDI_NATIVE_DISPLAY', None)
+            self.native_display = False
         elif kind == b'FRAME':
             self.open()
             self.frame(data)
@@ -568,17 +585,46 @@ class Desktop:
             address = os.environ['DBUS_SESSION_BUS_ADDRESS']
             self.spawn('dbus-daemon', '--session', '--address=' + address, '--nofork', '--nopidfile')
             screen = os.environ['DISPLAY']
-            server = self.spawn('Xvfb', screen, '-screen', '0', '1920x1200x24',
-                                '-nolisten', 'tcp', '-noreset')
-            until = time.monotonic() + 35
-            while server.poll() is None and time.monotonic() < until and not self.stopping.is_set():
-                try:
-                    self.display = display.Display(screen)
-                    break
-                except Exception:
-                    self.stopping.wait(0.08)
+            native = os.environ.get('CORDI_NATIVE_DISPLAY') == '1'
+
+            def connect(server):
+                until = time.monotonic() + 35
+                while server.poll() is None and time.monotonic() < until and not self.stopping.is_set():
+                    try:
+                        self.display = display.Display(screen)
+                        return True
+                    except Exception:
+                        self.stopping.wait(0.08)
+                return False
+
+            if native:
+                server = self.spawn(
+                    'Xorg', screen, '-config', '/etc/X11/xorg.conf.d/20-cordi-modesetting.conf',
+                    '-noreset', '-nolisten', 'tcp', '-logfile', '/tmp/cordi-xorg.log'
+                )
+                connected = connect(server)
+                if not connected:
+                    if server.poll() is None:
+                        server.terminate()
+                    self.emit(b'NATIVEFAIL', 'Xorg modesetting 启动失败，已回退 Xvfb'.encode())
+                    native = False
+                    # Avoid retrying a known-bad DRM profile on every frame.
+                    os.environ.pop('CORDI_NATIVE_DISPLAY', None)
+                    self.display = None
+                    server = self.spawn('Xvfb', screen, '-screen', '0', '1920x1200x24',
+                                        '-nolisten', 'tcp', '-noreset')
+                    connected = connect(server)
+            else:
+                server = self.spawn('Xvfb', screen, '-screen', '0', '1920x1200x24',
+                                    '-nolisten', 'tcp', '-noreset')
+                connected = connect(server)
+            self.native_display = native and connected
             if not self.display:
                 raise RuntimeError('X11 启动失败')
+            if self.native_display:
+                # This is the runtime confirmation. CAPS only advertises that
+                # the image contains the profile and DRM userspace markers.
+                self.emit(b'NATIVEREADY', b'Xorg modesetting')
             self.root = self.display.screen().root
             # Android already generates key repeats for held keys. A slow
             # emulated server must not repeat between an XTest press/release.
@@ -614,6 +660,38 @@ class Desktop:
         with self.condition:
             self._wake()
         self.thread.join(4)
+
+    def _drop_display(self):
+        """Close a failed X server without joining the worker thread."""
+        self.atoms.clear()
+        self.backgrounds.clear()
+        self.buttons.clear()
+        self.pointer_position = None
+        if self.selection:
+            try:
+                self.selection.close()
+            except Exception:
+                pass
+            self.selection = None
+        for connection in (self.capture, self.display):
+            if connection:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+        self.capture = self.display = None
+        self.root = None
+        self.damage = None
+        for process in reversed(self.processes):
+            if process.poll() is None:
+                process.terminate()
+        for process in self.processes:
+            try:
+                process.wait(timeout=0.4)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        self.processes.clear()
 
     def _finish(self):
         if self.encoder is not None:

@@ -42,3 +42,52 @@ def virtio_gpu_ready(sysfs='/sys', dev='/dev'):
             if _device(os.path.join(dev, 'dri', render_name)):
                 return True
     return False
+
+
+def _has_executable(name, root='/'):
+    """Check an image-local executable without trusting the host PATH."""
+    for directory in ('usr/bin', 'bin', 'usr/local/bin'):
+        path = os.path.join(root, directory, name)
+        if os.access(path, os.X_OK):
+            return True
+    return False
+
+
+def _has_file(path, root='/'):
+    return os.path.isfile(os.path.join(root, path.lstrip('/')))
+
+
+def _has_library(name, root='/'):
+    for directory in ('usr/lib', 'lib'):
+        if glob.glob(os.path.join(root, directory, '*', name)) or \
+                os.path.isfile(os.path.join(root, directory, name)):
+            return True
+    return False
+
+
+def capabilities(sysfs='/sys', dev='/dev', root='/'):
+    """Return conservative guest graphics capabilities.
+
+    Presence of the userspace tools is reported separately from a live EGL or
+    Vulkan context.  Context creation belongs to the desktop profile because
+    it needs a display or a DRM lease and must not delay the serial handshake.
+    """
+    result = []
+    drm = virtio_gpu_ready(sysfs, dev)
+    if drm:
+        result += ['virtio-gpu-v1', 'drm-v1']
+    if drm and _has_executable('Xorg', root) and _has_file(
+            '/usr/lib/xorg/modules/drivers/modesetting_drv.so', root):
+        result.append('drm-xorg-v1')
+    if drm and _has_executable('eglinfo', root) and _has_library('libEGL.so.1', root):
+        result.append('egl-userspace-v1')
+    if drm and _has_executable('glxinfo', root) and _has_library('libGL.so.1', root):
+        result.append('glx-userspace-v1')
+    if drm and _has_executable('vulkaninfo', root) and _has_library('libvulkan.so.1', root):
+        result.append('vulkan-userspace-v1')
+    return tuple(result)
+
+
+def profile(sysfs='/sys', dev='/dev', root='/'):
+    """Select a display profile without starting a server or touching DRM."""
+    return 'drm-xorg' if 'drm-xorg-v1' in capabilities(sysfs, dev, root) else 'compat-xvfb'

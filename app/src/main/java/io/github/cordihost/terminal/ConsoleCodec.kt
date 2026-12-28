@@ -99,7 +99,7 @@ object ConsoleCodec {
     // targeting the same X11 or PTY session.
     private val inputKinds = setOf("X", "VIEW", "FRAME", "APP", "OPENFILE", "TEXT", "SUBMIT", "WINDOWS",
         "CLIPREAD", "FOCUS", "MINIMIZE", "MAXIMIZE", "RESTORE", "IN", "SIZE", "TABIN", "TABSIZE",
-        "TABOPEN", "TABCLOSE", "WIRE", "UNWATCH")
+        "TABOPEN", "TABCLOSE", "WIRE", "UNWATCH", "NATIVEOFF")
 
     internal fun interactive(message: ByteArray): Boolean {
         if (message.size < 7 || message[0] != 'C'.code.toByte() || message[1] != 'H'.code.toByte()) return false

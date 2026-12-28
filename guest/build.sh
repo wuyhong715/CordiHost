@@ -14,6 +14,12 @@ packages=(
     linux-image-arm64 initramfs-tools lz4 busybox-static kmod e2fsprogs util-linux
     bash ca-certificates sudo tini procps iproute2 less nano curl git openssh-client rsync tmux
     python3-venv unzip build-essential pkg-config
+    # Keep the Xvfb compatibility desktop, and add the Mesa/DRM userspace
+    # needed for the opt-in virtio-gpu Xorg profile.  The profile is selected
+    # only after the guest sees a matching DRM card and render node.
+    libgl1 libgl1-mesa-dri libegl1-mesa libgbm1 libglx-mesa0 mesa-utils
+    mesa-vulkan-drivers vulkan-tools xserver-xorg-core xserver-xorg-video-modesetting xserver-xorg-legacy
+    libx11-xcb1 libxcb-dri3-0 libxcb-present0 libxcb-glx0 libxshmfence1
     libxcb-shm0 libturbojpeg0 python3 python3-pil python3-xlib python3-gi gir1.2-gtk-3.0
     xvfb x11-xserver-utils x11-utils xterm icewm xclip xdotool wmctrl
     fontconfig xfonts-base fonts-dejavu-core fonts-wqy-microhei x11-apps locales
@@ -66,10 +72,11 @@ mkdir -p -m 700 "$root/etc/skel"/{Desktop,Documents,Downloads,Pictures,Projects,
 printf 'zh_CN.UTF-8 UTF-8\n' > "$root/etc/locale.gen"
 chroot "$root" locale-gen
 chroot "$root" /bin/sh -ec '
-    for command in xterm xrandr xrdb xclip xprop xdotool wmctrl setsid dbus-daemon dbus-uuidgen \
+    for command in Xorg eglinfo glxinfo vulkaninfo xterm xrandr xrdb xclip xprop xdotool wmctrl setsid dbus-daemon dbus-uuidgen \
         thunar mousepad ristretto galculator xfce4-appfinder xfce4-taskmanager xarchiver; do
         command -v "$command" >/dev/null
     done
+    test -f /usr/lib/xorg/modules/drivers/modesetting_drv.so
     test -f /etc/xdg/menus/xfce-applications.menu
     # Thunar and Ristretto request thumbnails over the session bus.
     service=/usr/share/dbus-1/services/org.xfce.Tumbler.Thumbnailer1.service
@@ -80,6 +87,28 @@ chroot "$root" /bin/sh -ec '
 '
 chroot "$root" python3 -I -c 'import gi, locale; gi.require_version("Gtk", "3.0"); locale.setlocale(locale.LC_ALL, "zh_CN.UTF-8")'
 echo 'Acquire::https::Proxy "http://127.0.0.1:3128";' > "$root/etc/apt/apt.conf.d/90cordihost"
+mkdir -p "$root/etc/X11/xorg.conf.d"
+cat > "$root/etc/X11/Xwrapper.config" <<'EOF_XWRAP'
+allowed_users=anybody
+needs_root_rights=yes
+EOF_XWRAP
+cat > "$root/etc/X11/xorg.conf.d/20-cordi-modesetting.conf" <<'EOF_XORG'
+Section "Device"
+    Identifier "CordiVirtioGPU"
+    Driver "modesetting"
+    Option "AccelMethod" "glamor"
+EndSection
+
+Section "Screen"
+    Identifier "CordiScreen"
+    Device "CordiVirtioGPU"
+    DefaultDepth 24
+    SubSection "Display"
+        Depth 24
+        Modes "1920x1200" "1920x1080" "1600x900" "1280x800" "1024x640" "800x600" "720x1024" "720x1200"
+    EndSubSection
+EndSection
+EOF_XORG
 cp /src/files/cordi-init "$root/usr/local/sbin/"
 cp /src/files/bridge.py "$root/usr/local/sbin/cordi-bridge"
 chmod 755 "$root"/usr/local/sbin/cordi-*

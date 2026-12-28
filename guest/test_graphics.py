@@ -1,5 +1,6 @@
 """Deterministic tests for the optional virtio-gpu capability probe."""
 import importlib.util
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -61,3 +62,33 @@ class VirtioGpuProbeTest(unittest.TestCase):
         self.add_device('card0', 'virtio_gpu', node=False)
         self.add_device('renderD128', 'virtio_gpu')
         self.assertFalse(graphics.virtio_gpu_ready(str(self.sysfs), str(self.dev)))
+
+    def test_capabilities_require_userspace_markers(self):
+        self.add_device('card0', 'virtio_gpu')
+        render = self.sysfs / 'class/drm/renderD128'
+        (render / 'device').mkdir(parents=True)
+        (render / 'device/driver').symlink_to(self.sysfs / 'devices/virtio_gpu')
+        (self.dev / 'dri/renderD128').symlink_to('/dev/null')
+        root = Path(self.tmp.name) / 'root'
+        for path in ('usr/bin/Xorg', 'usr/bin/eglinfo', 'usr/bin/glxinfo', 'usr/bin/vulkaninfo',
+                     'usr/lib/xorg/modules/drivers/modesetting_drv.so',
+                     'usr/lib/aarch64-linux-gnu/libEGL.so.1',
+                     'usr/lib/aarch64-linux-gnu/libGL.so.1',
+                     'usr/lib/aarch64-linux-gnu/libvulkan.so.1'):
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.touch()
+            if '/bin/' in '/' + path:
+                target.chmod(0o755)
+        self.assertIn('drm-xorg-v1', graphics.capabilities(str(self.sysfs), str(self.dev), str(root)))
+        self.assertIn('egl-userspace-v1', graphics.capabilities(str(self.sysfs), str(self.dev), str(root)))
+        self.assertIn('vulkan-userspace-v1', graphics.capabilities(str(self.sysfs), str(self.dev), str(root)))
+        self.assertEqual('drm-xorg', graphics.profile(str(self.sysfs), str(self.dev), str(root)))
+
+    def test_profile_stays_compat_without_drm(self):
+        root = Path(self.tmp.name) / 'root'
+        (root / 'usr/bin').mkdir(parents=True)
+        xorg = root / 'usr/bin/Xorg'
+        xorg.touch()
+        xorg.chmod(0o755)
+        self.assertEqual('compat-xvfb', graphics.profile(str(self.sysfs), str(self.dev), str(root)))

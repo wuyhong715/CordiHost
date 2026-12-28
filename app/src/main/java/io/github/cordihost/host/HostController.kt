@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
 import android.system.Os
+import android.view.Surface
 import androidx.core.content.edit
 import io.github.cordihost.agent.AgentBridge
 import io.github.cordihost.agent.AgentEndpoint
@@ -406,7 +407,8 @@ class HostController(
         display.reset()
         current.update {
             it.copy(phase = Phase.PREPARING, online = false, backend = target, runId = it.runId + 1, progress = "准备环境", installPercent = null,
-                error = null, fallback = null, diagnostic = "", desktopError = null, ableToForceStop = false)
+                error = null, fallback = null, diagnostic = "", desktopError = null, nativeDisplayActive = false,
+                nativeDisplayFailed = false, ableToForceStop = false)
         }
         scope.launch {
             var problem: String? = null
@@ -558,6 +560,10 @@ class HostController(
                             !frames.trySend(packet).isSuccess) display.resync()
                     "DESKERR", "WINDOWS", "CLIP" ->
                         if (target.guest && opened) display.receive(packet)
+                    "NATIVEREADY" -> if (target.guest) current.update {
+                        it.copy(nativeDisplayActive = true, nativeDisplayFailed = false)
+                    }
+                    "NATIVEFAIL" -> if (target.guest) nativeDisplayFailed(packet.text().take(200))
                     "FAIL" -> failure = packet.text().take(480)
                     "BYE" -> shutdown = true
                     "LOG" -> current.update {
@@ -585,6 +591,7 @@ class HostController(
             network = null
             current.update {
                 it.copy(bridgeEnabled = false, publicNetwork = false, guestCapabilities = emptySet(),
+                    nativeDisplayActive = false, nativeDisplayFailed = false,
                     previews = emptyList(), previewError = null)
             }
             exchange.reset()
@@ -640,6 +647,41 @@ class HostController(
 
     internal suspend fun awaitNextFrame() = display.awaitNext(current.value.software)
     internal fun desktopHidden() = display.hidden()
+
+    /** Attach the active AVF display service to the Android desktop surface.
+     * The caller remains responsible for keeping the Surface alive. */
+    internal fun attachDisplaySurface(surface: Surface): Boolean {
+        val state = current.value
+        val target = service ?: run {
+            nativeDisplayFailed("AVF 显示服务不可用，已回退兼容桌面")
+            session?.send(ConsoleCodec.guest("NATIVEOFF"))
+            return false
+        }
+        if (state.backend != Backend.AVF || !state.avfGfxstream) {
+            nativeDisplayFailed("当前会话不支持宿主 Surface，已回退兼容桌面")
+            session?.send(ConsoleCodec.guest("NATIVEOFF"))
+            return false
+        }
+        return runCatching {
+            target.setDisplaySurface(surface)
+            true
+        }.getOrElse {
+            nativeDisplayFailed("宿主 Surface 不可用，已回退兼容桌面")
+            // If Xorg has already opened, make the guest abandon the native
+            // profile before the regular frame loop takes over. Older guest
+            // images simply ignore this optional command.
+            session?.send(ConsoleCodec.guest("NATIVEOFF"))
+            false
+        }
+    }
+
+    internal fun clearDisplaySurface() {
+        runCatching { service?.clearDisplaySurface() }
+    }
+
+    internal fun nativeDisplayFailed(message: String) {
+        current.update { it.copy(nativeDisplayActive = false, nativeDisplayFailed = true, desktopError = message) }
+    }
 
     fun desktopInput(command: String) {
         if (!foreground || !current.value.activeGuest || command.length !in 1..96) return

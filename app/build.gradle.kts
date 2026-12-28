@@ -6,14 +6,48 @@ plugins {
 android {
     namespace = "io.github.cordihost"
     compileSdk = 36
+    val cordiVersionCode = providers.gradleProperty("cordiVersionCode").orElse("7").get().toInt()
+    val cordiVersionName = providers.gradleProperty("cordiVersionName").orElse("0.7.0").get()
+    val releaseStoreFile = providers.environmentVariable("CORDIHOST_RELEASE_KEYSTORE")
+    val releaseStorePassword = providers.environmentVariable("CORDIHOST_RELEASE_STORE_PASSWORD")
+    val releaseKeyAlias = providers.environmentVariable("CORDIHOST_RELEASE_KEY_ALIAS")
+    val releaseKeyPassword = providers.environmentVariable("CORDIHOST_RELEASE_KEY_PASSWORD")
+    val releaseSigningConfigured = listOf(
+        releaseStoreFile,
+        releaseStorePassword,
+        releaseKeyAlias,
+        releaseKeyPassword,
+    ).all { it.isPresent }
+
     defaultConfig {
         applicationId = "io.github.cordihost"
         minSdk = 28
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.7.0"
+        versionCode = cordiVersionCode
+        versionName = cordiVersionName
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         testInstrumentationRunner = "io.github.cordihost.HostTestRunner"
+    }
+
+    signingConfigs {
+        if (releaseSigningConfigured) {
+            create("release") {
+                storeFile = file(releaseStoreFile.get())
+                storePassword = releaseStorePassword.get()
+                keyAlias = releaseKeyAlias.get()
+                keyPassword = releaseKeyPassword.get()
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            // The release workflow supplies a persistent key. Local release
+            // builds remain possible for inspection when no key is available.
+            if (releaseSigningConfigured) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 
     buildFeatures {

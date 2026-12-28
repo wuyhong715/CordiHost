@@ -31,6 +31,11 @@ data class HostState(
     val fallback: String? = null,
     val preferGles: Boolean = true,
     val avfGfxstream: Boolean = false,
+    /** The guest advertised a native scanout profile, but it may still fail
+     * when Xorg opens the DRM device. Keep that runtime result separate from
+     * the user preference above. */
+    val nativeDisplayActive: Boolean = false,
+    val nativeDisplayFailed: Boolean = false,
     val softwareVirtioGpu: Boolean = false,
     val desktopError: String? = null,
     val hasTermux: Boolean = false,
@@ -52,6 +57,11 @@ data class HostState(
     val activeGuest: Boolean get() = phase == Phase.ACTIVE && (backend == Backend.AVF || backend == Backend.SOFTWARE)
     val workstation: Boolean get() = activeGuest && "surface-v1" in guestCapabilities
     val virtioGpuAvailable: Boolean get() = activeGuest && "virtio-gpu-v1" in guestCapabilities
+    val drmAvailable: Boolean get() = activeGuest && "drm-v1" in guestCapabilities
+    val eglAvailable: Boolean get() = activeGuest && "egl-userspace-v1" in guestCapabilities
+    val vulkanAvailable: Boolean get() = activeGuest && "vulkan-userspace-v1" in guestCapabilities
+    val nativeDisplayAvailable: Boolean get() = activeGuest && avfGfxstream &&
+        "native-display-v1" in guestCapabilities
     val desktopDocuments: Boolean get() = workstation && "document-v1" in guestCapabilities
 }
 

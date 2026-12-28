@@ -2,7 +2,6 @@ package io.github.cordihost.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -104,9 +103,8 @@ internal fun Section(title: String, modifier: Modifier = Modifier, content: @Com
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(title, color = Muted, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         Column(
-            Modifier.fillMaxWidth().background(Surface, RoundedCornerShape(20.dp))
-                .border(1.dp, Line.copy(alpha = .58f), RoundedCornerShape(20.dp)).padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp), content = content
+            Modifier.fillMaxWidth().background(Surface, RoundedCornerShape(16.dp)).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp), content = content
         )
     }
 }

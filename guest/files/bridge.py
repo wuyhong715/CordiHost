@@ -25,6 +25,11 @@ graphics = bundled('cordi_graphics')
 
 
 def configure_session():
+    # A kernel parameter requests the accelerated profile, but it is only
+    # exposed when this image has both a virtio DRM device and the matching
+    # Xorg modesetting module. Otherwise Xvfb remains the first attempt.
+    native_display = (os.environ.get('CORDI_NATIVE_DISPLAY') == '1' and
+                      'drm-xorg-v1' in graphics.capabilities())
     user = pwd.getpwnam('cordi')
     os.initgroups(user.pw_name, user.pw_gid)
     os.setgid(user.pw_gid)
@@ -37,6 +42,8 @@ def configure_session():
         LANG='C.UTF-8', TERM='xterm-256color', DISPLAY=':0', XDG_RUNTIME_DIR='/run/user/1000',
         DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/1000/bus', NO_AT_BRIDGE='1',
     )
+    if native_display:
+        os.environ['CORDI_NATIVE_DISPLAY'] = '1'
     if not os.path.exists('/run/cordi-public'):
         os.environ.update(HTTPS_PROXY='http://127.0.0.1:3128', https_proxy='http://127.0.0.1:3128')
     os.chdir(user.pw_dir)
@@ -56,10 +63,15 @@ def session(serial):
     agent.start()
     caps = (b'share-v1 share-v2 public-v1 preview-v1 agent-v1 grow-v1 tabs-v1 surface-v1 '
             b'document-v1 pointer-v2 windows-v2 wire-v2e watch-v1 upload-zlib-v1')
-    # A virtio-gpu device is optional. Report it only when the DRM driver and
-    # render node are both present so callers can safely select a GPU path.
-    if graphics.virtio_gpu_ready():
-        caps += b' virtio-gpu-v1'
+    # Report the kernel and userspace pieces independently.  A caller may use
+    # virtio-gpu-v1 for compute or DRM probing while waiting for a native
+    # display profile.  Never claim Xorg/EGL/Vulkan until the matching files
+    # and DRM nodes are present in this image.
+    graphics_caps = graphics.capabilities()
+    caps += b' ' + b' '.join(cap.encode() for cap in graphics_caps)
+    if (os.environ.get('CORDI_NATIVE_DISPLAY') == '1' and
+            'drm-xorg-v1' in graphics_caps):
+        caps += b' native-display-v1'
     if console.frames is not None:
         caps += b' display-port-v1'
     if console.replies is not None:

@@ -64,6 +64,9 @@ done
 : > /etc/resolv.conf
 IFS= read -r cmdline < /proc/cmdline
 case " $cmdline " in
+    *' cordihost.native_display=1 '*) export CORDI_NATIVE_DISPLAY=1 ;;
+esac
+case " $cmdline " in
     *' cordihost.public=1 '*) /usr/local/sbin/cordi-net || echo "CordiHost virtual NIC unavailable" ;;
 esac
 install -d -o cordi -g cordi -m 700 /run/user/1000

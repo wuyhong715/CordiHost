@@ -16,4 +16,21 @@ class VirtioGpuTest {
         assertFalse(HostState(backend = Backend.SOFTWARE, phase = Phase.IDLE, guestCapabilities = cap).virtioGpuAvailable)
         assertFalse(HostState(backend = Backend.SOFTWARE, phase = Phase.ACTIVE, guestCapabilities = setOf("surface-v1")).virtioGpuAvailable)
     }
+
+    @Test fun graphicsMarkersStaySeparateFromNativeRuntimeState() {
+        val cap = setOf("surface-v1", "drm-v1", "egl-userspace-v1", "vulkan-userspace-v1", "native-display-v1")
+        val pending = HostState(backend = Backend.AVF, phase = Phase.ACTIVE,
+            avfGfxstream = true, guestCapabilities = cap)
+        assertTrue(pending.drmAvailable)
+        assertTrue(pending.eglAvailable)
+        assertTrue(pending.vulkanAvailable)
+        assertTrue(pending.nativeDisplayAvailable)
+        assertFalse(pending.nativeDisplayActive)
+
+        val active = pending.copy(nativeDisplayActive = true)
+        assertTrue(active.nativeDisplayActive)
+        val failed = pending.copy(nativeDisplayFailed = true)
+        assertTrue(failed.nativeDisplayAvailable)
+        assertTrue(failed.nativeDisplayFailed)
+    }
 }

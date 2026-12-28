@@ -8,6 +8,9 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PointerIcon
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
 import android.widget.FrameLayout
 import android.view.ViewConfiguration
 import androidx.core.graphics.withTranslation
@@ -57,6 +60,8 @@ internal class DesktopSurface(context: Context, private val host: HostController
     private var firstSpan = 0f
     private var previousTap = -1000L
     private var padDrag = false
+    private var nativeView: SurfaceView? = null
+    private var nativeCursor: View? = null
 
     init {
         descendantFocusability = FOCUS_BLOCK_DESCENDANTS
@@ -64,6 +69,84 @@ internal class DesktopSurface(context: Context, private val host: HostController
         isFocusableInTouchMode = true
         isClickable = true
         setDefaultFocusHighlightEnabled(false)
+    }
+
+    /** Present the crosvm Android display surface in this view. The regular
+     * image compositor remains available as the fallback path. */
+    fun nativeDisplay(enabled: Boolean) {
+        if (enabled == (nativeView != null)) return
+        if (!enabled) {
+            nativeView?.let { removeView(it) }
+            nativeCursor?.let { removeView(it) }
+            nativeView = null
+            nativeCursor = null
+            host.clearDisplaySurface()
+            meter.renderer(Graphics())
+            redraw()
+            return
+        }
+        layer?.let { removeView(it) }
+        layer = null
+        meter.renderer(Graphics("gfxstream", active = true))
+        // Native scanout does not produce DesktopFrame callbacks, so keep the
+        // Android cursor state in sync explicitly instead of relying on show().
+        showCursor = pad
+        val view = SurfaceView(context).apply {
+            isFocusable = false
+            isFocusableInTouchMode = false
+            isClickable = false
+            setOnTouchListener { _, event -> this@DesktopSurface.onTouchEvent(event) }
+            setOnGenericMotionListener { _, event -> this@DesktopSurface.onGenericMotionEvent(event) }
+            setOnHoverListener { _, event -> this@DesktopSurface.onHoverEvent(event) }
+            holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) {
+                    if (!host.attachDisplaySurface(holder.surface)) {
+                        nativeDisplay(false)
+                    }
+                }
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                    val resized = viewport.width != width || viewport.height != height
+                    viewport.layout(this@DesktopSurface.width, this@DesktopSurface.height, width, height)
+                    if (resized) {
+                        cx = width / 2f
+                        cy = height / 2f
+                        last = padPixel()
+                    }
+                }
+                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                    host.clearDisplaySurface()
+                }
+            })
+        }
+        nativeView = view
+        val cursorOverlay = object : View(context) {
+            init {
+                isFocusable = false
+                isClickable = false
+                setWillNotDraw(false)
+            }
+
+            override fun onDraw(canvas: Canvas) {
+                if (showCursor) drawCursor(canvas)
+            }
+        }
+        nativeCursor = cursorOverlay
+        addView(view, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(cursorOverlay, 1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        viewport.layout(width, height, width, height)
+        invalidate()
+    }
+
+    /** Update pointer-overlay mode when native scanout is active. The bitmap
+     * path receives this through show(), while the Surface path has no frame
+     * callback to carry the trackpad flag. */
+    fun trackpad(enabled: Boolean) {
+        pad = enabled
+        if (nativeView != null) {
+            showCursor = enabled
+            nativeCursor?.invalidate()
+            invalidate()
+        }
     }
 
     fun accelerate(enabled: Boolean) {
@@ -83,6 +166,7 @@ internal class DesktopSurface(context: Context, private val host: HostController
     }
 
     private fun redraw(overlay: Boolean = true) {
+        nativeCursor?.invalidate()
         val image = frame ?: return
         val gl = layer
         if (gl != null && width > 0 && height > 0) {
@@ -129,6 +213,9 @@ internal class DesktopSurface(context: Context, private val host: HostController
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
+        if (nativeView != null) {
+            return
+        }
         val image = frame ?: return
         val scale = viewport.scale
         val left = viewport.left
@@ -141,19 +228,24 @@ internal class DesktopSurface(context: Context, private val host: HostController
             meter.drawn(image.revision, image.decodeStarted)
         }
         if (showCursor) {
-            val x = left + cx * scale
-            val y = top + cy * scale
-            cursor.style = Paint.Style.STROKE
-            cursor.strokeWidth = 4f * density
-            cursor.color = 0xcc0c161a.toInt()
-            canvas.drawCircle(x, y, 7 * density, cursor)
-            cursor.strokeWidth = 2f * density
-            cursor.color = 0xff96ffdc.toInt()
-            canvas.drawCircle(x, y, 7 * density, cursor)
-            cursor.style = Paint.Style.FILL
-            canvas.drawCircle(x, y, 1.7f * density, cursor)
+            drawCursor(canvas, left + cx * scale, top + cy * scale)
         }
     }
+
+    private fun drawCursor(canvas: Canvas, x: Float = leftCursor(), y: Float = topCursor()) {
+        cursor.style = Paint.Style.STROKE
+        cursor.strokeWidth = 4f * density
+        cursor.color = 0xcc0c161a.toInt()
+        canvas.drawCircle(x, y, 7 * density, cursor)
+        cursor.strokeWidth = 2f * density
+        cursor.color = 0xff96ffdc.toInt()
+        canvas.drawCircle(x, y, 7 * density, cursor)
+        cursor.style = Paint.Style.FILL
+        canvas.drawCircle(x, y, 1.7f * density, cursor)
+    }
+
+    private fun leftCursor() = viewport.left + cx * viewport.scale
+    private fun topCursor() = viewport.top + cy * viewport.scale
 
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon = pointer
 
@@ -203,6 +295,7 @@ internal class DesktopSurface(context: Context, private val host: HostController
 
     override fun onDetachedFromWindow() {
         cancelInput()
+        nativeDisplay(false)
         super.onDetachedFromWindow()
     }
 
@@ -363,6 +456,7 @@ internal class DesktopSurface(context: Context, private val host: HostController
                     if (twice && modifiers == 0) viewport.secondTap(last, it, 9f * density) else it
                 }
                 showCursor = pad
+                nativeCursor?.invalidate()
                 invalidate()
             }
             MotionEvent.ACTION_POINTER_DOWN -> if (event.pointerCount == 2) pair(event, true)
