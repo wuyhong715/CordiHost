@@ -189,7 +189,7 @@ private fun Home(
             }
             if (state.preference != Preference.NATIVE) {
                 CompactAction(Glyph.Edit, "文本编辑", "在 Debian 中打开 Mousepad",
-                    { launch(true, "mousepad") })
+                    { launch(true, "editor") })
             }
             CompactAction(Glyph.Link, "Agent 与目录",
                 if (state.bridgeEnabled) "本次会话已连接" else "CLI · MCP", agent, state.bridgeEnabled)
