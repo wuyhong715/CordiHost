@@ -256,8 +256,10 @@ class GuestConsoleTest {
             compose.onAllNodesWithText("本次公网收发量").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("添加映射").performScrollTo()
-        compose.onNodeWithText("公网接口已启动").assertIsDisplayed()
-        compose.onNodeWithText("本次公网收发量").assertIsDisplayed()
+        // Settings use one compact vertical column on phones. Scroll each
+        // assertion target into view instead of relying on the old wide layout.
+        compose.onNodeWithText("公网接口已启动").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("本次公网收发量").performScrollTo().assertIsDisplayed()
         captureRenderedScreen("traffic.png")
         compose.onNodeWithContentDescription("返回工作区").performClick()
         compose.onNodeWithText("进入终端").performClick()
