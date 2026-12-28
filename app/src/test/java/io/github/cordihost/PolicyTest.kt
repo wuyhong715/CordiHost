@@ -79,6 +79,17 @@ class PolicyTest {
         }
     }
 
+    @Test fun protectedOnlyVmInfoRemainsUsableWithoutKvmNode() {
+        val parsed = RuntimePolicy.parseVmInfo(
+            0,
+            "Only protected VMs are supported.\n" +
+                "Hypervisor version: Gunyah\n/dev/kvm does not exist.\n/dev/gunyah exists."
+        )
+        assertEquals(Capability.PROTECTED_ONLY, parsed.capability)
+        assertTrue(parsed.protectedVm)
+        assertFalse(parsed.nonProtectedVm)
+    }
+
     @Test fun autoPrioritizesAuthorizedAvfAndPinnedModeDoesNotDowngrade() {
         for (access in Access.entries) for (probe in Capability.entries) {
             val ready = access == Access.GRANTED && probe == Capability.CUSTOM_CANDIDATE

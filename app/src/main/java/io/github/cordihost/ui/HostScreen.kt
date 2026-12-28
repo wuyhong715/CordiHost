@@ -169,13 +169,14 @@ private fun Home(
             }
             RuntimeCard(state, { launch(it, null) }, stop)
             Choice(
-                Preference.entries, state.preference, {
+                listOf(Preference.AUTO, Preference.AVF, Preference.SOFTWARE, Preference.NATIVE),
+                if (state.preference == Preference.PROTECTED) Preference.AVF else state.preference, {
                     when (it) {
                         Preference.AUTO -> "自动"
                         Preference.AVF -> "仅 AVF"
-                        Preference.PROTECTED -> "受保护 AVF（实验）"
                         Preference.SOFTWARE -> "软件模拟"
                         Preference.NATIVE -> "本机"
+                        else -> "仅 AVF"
                     }
                 }, host::preference, enabled = !state.busy && !state.deleting
             )
@@ -454,6 +455,7 @@ private fun Details(
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             VmResources(state, host::memory, host::diskSize, host::cpu, host::networkMode, wipe, host::networkUsage,
+                host::preference,
                 host::softwareVirtioGpu, host::avfGfxstream)
             Section("桌面图形") {
                 GraphicsControls(host, state)

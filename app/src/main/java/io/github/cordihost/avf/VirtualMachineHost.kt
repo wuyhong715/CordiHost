@@ -106,13 +106,10 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
             }
             if (missing.isNotEmpty()) return "DENIED\n${missing.joinToString()}"
         }
-        // Some devices include the AVF binaries even when the kernel has no KVM.
-        // Avoid starting virtmgr there. A permission error is inconclusive.
-        try {
-            Os.stat("/dev/kvm")
-        } catch (e: android.system.ErrnoException) {
-            if (e.errno == OsConstants.ENOENT) return "NO_KVM"
-        }
+        // Do not require /dev/kvm here. Gunyah-backed devices can expose only
+        // protected VMs through /dev/gunyah while /dev/kvm is absent. `vm info`
+        // asks the hypervisor properties directly and reports the supported VM
+        // types, so it is the source of truth for both KVM and Gunyah devices.
         val child = ProcessBuilder(VM, "info").redirectErrorStream(true).start()
         try {
             val result = StringBuilder()

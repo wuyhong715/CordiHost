@@ -242,7 +242,7 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | cordi mcp
 
 ## 运行边界
 
-- 系统 Shell 必须能使用 `MANAGE_VIRTUAL_MACHINE` 和 `USE_CUSTOM_VIRTUAL_MACHINE`。仅有 AVF 特性、系统 Linux 终端或 `/dev/kvm` 都不足以判定能启动。默认 AVF 使用非保护虚拟机。设备只提供 protected VM 时，可在模式选择中显式尝试「受保护 AVF（实验）」，但当前 Guest 内核仍可能因签名、pvmfw 或厂商策略被拒绝，失败细节会写入诊断日志。
+- 系统 Shell 必须能使用 `MANAGE_VIRTUAL_MACHINE` 和 `USE_CUSTOM_VIRTUAL_MACHINE`。仅有 AVF 特性、系统 Linux 终端或 `/dev/kvm` 都不足以判定能启动。默认 AVF 使用非保护虚拟机。设备只提供 protected VM 时，可在「环境设置 → 自托管 AVF → AVF 模式」中选择「受保护 AVF（实验）」。设备提供的 protected 通道已经过 Microdroid 验证，CordiHost 自定义 Guest 仍需以启动日志确认内核和厂商策略是否接受。
 - 首版选用现成 Shizuku，宿主不保存 ADB 配对密钥。无线调试模式在设备重启后一般需要重新启动 Shizuku。若已启动的 Shizuku 使用 Root 身份，宿主还会要求单独确认。普通应用进程和本机 PTY 保持应用 UID。AVF 控制进程只在检测、磁盘管理或运行虚拟机时绑定，可以在 Shizuku 的应用管理中撤销授权。
 - AIDL 只接受固定的探测、启动、停止、磁盘查询与删除操作。配置文件和可执行路径由服务生成。只读取 APK 内的已校验镜像。终端输入发往来宾串口或本机 PTY，不能用来操作 Shizuku Shell。来宾用户为 `cordi`，允许在虚拟机内使用 `sudo`。
 - AVF 默认使用非保护虚拟机。磁盘位于 `/data/local/tmp/cordihost-<应用UID>-<随机实例ID>/`，目录权限为 0700。有同等调试权限的工具仍可访问，系统清理临时目录也可能删除它。受保护模式使用同一工作区目录，但 protected VM 的实例密钥与非保护实例不同，切换模式时可能需要重新校验或重新创建虚拟机。重要资料应另行备份。卸载应用不会自动删除此目录，卸载或更换签名前请先在设置中清理。不同 CI 调试签名可能无法覆盖安装。

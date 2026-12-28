@@ -35,6 +35,7 @@ import kotlinx.coroutines.withContext
 internal fun VmResources(
     state: HostState, memory: (Int) -> Unit, disk: (Int) -> Unit, cpu: (Int) -> Unit,
     mode: (NetworkMode) -> Unit, wipe: () -> Unit, usage: () -> NetworkUsage?,
+    avfMode: (Preference) -> Unit,
     softwareVirtioGpu: (Boolean) -> Unit = {}, avfGfxstream: (Boolean) -> Unit = {}
 ) {
     val editable = !state.busy && !state.deleting
@@ -49,6 +50,29 @@ internal fun VmResources(
         state.preference == Preference.PROTECTED -> "Debian · 受保护 AVF（实验）"
         else -> "Debian · 自托管 AVF"
     }) {
+        if (!state.software) {
+            Choice(
+                listOf(Preference.AUTO, Preference.AVF, Preference.PROTECTED),
+                state.preference,
+                {
+                    when (it) {
+                        Preference.AUTO -> "自动"
+                        Preference.AVF -> "标准 AVF"
+                        Preference.PROTECTED -> "受保护 AVF（实验）"
+                        else -> "AVF"
+                    }
+                },
+                avfMode,
+                enabled = editable,
+                modifier = Modifier.background(Ink, RoundedCornerShape(16.dp))
+            )
+            Hint(when (state.preference) {
+                Preference.AUTO -> "自动优先使用非保护 AVF。仅支持 protected VM 的设备请在这里选择实验模式。"
+                Preference.AVF -> "使用非保护 AVF。设备仅支持 protected VM 时，启动会被系统拒绝。"
+                Preference.PROTECTED -> "使用 protected AVF。设备需支持 protected VM，Guest 内核和设备策略仍由系统校验。"
+                else -> ""
+            })
+        }
         val maximum = state.deviceMemoryMiB.coerceAtLeast(1536)
         ResourceMenu("内存", state.memory, RuntimePolicy.memoryChoices.filter { it <= maximum },
             editable, { if (it == 1536) "1.5 GiB" else (it / 1024).toString() + " GiB" }, memory)
