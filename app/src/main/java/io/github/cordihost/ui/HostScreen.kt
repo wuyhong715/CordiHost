@@ -187,6 +187,10 @@ private fun Home(
                 Text(state.error ?: "AVF 启动失败，已使用本机终端。\n${state.fallback}",
                     color = if (state.error != null) Alert else Warm, fontSize = 14.sp, lineHeight = 20.sp)
             }
+            if (state.preference != Preference.NATIVE) {
+                CompactAction(Glyph.Edit, "文本编辑", "在 Debian 中打开 Mousepad",
+                    { launch(true, "mousepad") })
+            }
             CompactAction(Glyph.Link, "Agent 与目录",
                 if (state.bridgeEnabled) "本次会话已连接" else "CLI · MCP", agent, state.bridgeEnabled)
             CompactAction(Glyph.Info, "资源配置与诊断", "内存、网络、磁盘和图形", settings)
