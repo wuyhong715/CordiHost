@@ -44,7 +44,11 @@ internal fun VmResources(
             runCatching { StatFs(context.filesDir.path).availableBytes }.getOrNull()
         }
     }
-    Section(if (state.software) "Debian · 软件模拟" else "Debian · 自托管 AVF") {
+    Section(when {
+        state.software -> "Debian · 软件模拟"
+        state.preference == Preference.PROTECTED -> "Debian · 受保护 AVF（实验）"
+        else -> "Debian · 自托管 AVF"
+    }) {
         val maximum = state.deviceMemoryMiB.coerceAtLeast(1536)
         ResourceMenu("内存", state.memory, RuntimePolicy.memoryChoices.filter { it <= maximum },
             editable, { if (it == 1536) "1.5 GiB" else (it / 1024).toString() + " GiB" }, memory)
@@ -78,10 +82,13 @@ internal fun VmResources(
                 modifier = Modifier.background(Ink, RoundedCornerShape(16.dp)))
         }
         if (!state.software) {
-            Choice(listOf(false, true), state.avfGfxstream,
+            Choice(listOf(false, true), state.avfGfxstream && state.preference != Preference.PROTECTED,
                 { if (it) "gfxstream + 宿主 Surface（实验）" else "AVF 兼容显示" }, avfGfxstream,
-                enabled = editable, modifier = Modifier.background(Ink, RoundedCornerShape(16.dp)))
-            Hint(if (state.avfGfxstream)
+                enabled = editable && state.preference != Preference.PROTECTED,
+                modifier = Modifier.background(Ink, RoundedCornerShape(16.dp)))
+            Hint(if (state.preference == Preference.PROTECTED)
+                "受保护 AVF 实验模式固定使用兼容控制台，不会尝试 gfxstream 宿主 Surface。"
+                else if (state.avfGfxstream)
                 "使用 Android 原生 AVF gfxstream、Vulkan 和宿主显示服务。需要系统提供对应 API，失败时请关闭此开关回到兼容 AVF 启动。"
                 else "使用 vm.json 兼容 AVF 显示路径。gfxstream 只在支持相关 Android API 的设备上可用。")
         }

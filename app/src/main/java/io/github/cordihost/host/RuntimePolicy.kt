@@ -9,12 +9,20 @@ enum class Capability {
     PROTECTED_ONLY, PERMISSION, UNAVAILABLE, CUSTOM_CANDIDATE
 }
 
-enum class Backend { AVF, SOFTWARE, NATIVE }
+enum class Backend { AVF, PROTECTED, SOFTWARE, NATIVE }
+val Backend.isAvf: Boolean get() = this == Backend.AVF || this == Backend.PROTECTED
 enum class NetworkMode { OFFLINE, HTTPS, INTERNET }
-enum class Preference { AUTO, AVF, SOFTWARE, NATIVE }
+enum class Preference { AUTO, AVF, PROTECTED, SOFTWARE, NATIVE }
 enum class Phase { IDLE, PREPARING, BOOTING, ACTIVE, STOPPING, FAILED }
 
-data class Probe(val capability: Capability, val detail: String = "")
+data class Probe(
+    val capability: Capability,
+    val detail: String = "",
+    /** The hypervisor reported that protected VMs can be created. */
+    val protectedVm: Boolean = false,
+    /** The hypervisor reported that non-protected VMs can be created. */
+    val nonProtectedVm: Boolean = false
+)
 
 object RuntimePolicy {
     const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
@@ -56,15 +64,24 @@ object RuntimePolicy {
     fun shouldRequest(access: Access, foreground: Boolean, alreadyAsked: Boolean): Boolean =
         foreground && !alreadyAsked && access == Access.NEEDS_CONSENT
 
-    fun decide(preference: Preference, access: Access, capability: Capability): Backend? {
-        val canAttempt = access == Access.GRANTED && capability == Capability.CUSTOM_CANDIDATE
+    fun decide(preference: Preference, access: Access, capability: Capability): Backend? =
+        decide(preference, access, Probe(
+            capability,
+            protectedVm = capability == Capability.PROTECTED_ONLY,
+            nonProtectedVm = capability == Capability.CUSTOM_CANDIDATE
+        ))
+
+    fun decide(preference: Preference, access: Access, probe: Probe): Backend? {
+        val canAttempt = access == Access.GRANTED && probe.nonProtectedVm
+        val canAttemptProtected = access == Access.GRANTED && probe.protectedVm
         return when (preference) {
             Preference.AVF -> if (canAttempt) Backend.AVF else null
+            Preference.PROTECTED -> if (canAttemptProtected) Backend.PROTECTED else null
             Preference.SOFTWARE -> Backend.SOFTWARE
             Preference.NATIVE -> Backend.NATIVE
             Preference.AUTO -> when {
                 canAttempt -> Backend.AVF
-                access == Access.REQUESTING || capability == Capability.CHECKING -> null
+                access == Access.REQUESTING || probe.capability == Capability.CHECKING -> null
                 else -> Backend.NATIVE
             }
         }
@@ -78,6 +95,14 @@ object RuntimePolicy {
 
     fun parseVmInfo(code: Int, output: String): Probe {
         val lines = output.lineSequence().map { it.trim() }.toSet()
+        val protected = lines.any {
+            it == "Only protected VMs are supported." ||
+                it == "Both protected and non-protected VMs are supported."
+        }
+        val nonProtected = lines.any {
+            it == "Only non-protected VMs are supported." ||
+                it == "Both protected and non-protected VMs are supported."
+        }
         val state = when {
             "VMs are not supported." in lines -> Capability.NO_VM
             "Only protected VMs are supported." in lines -> Capability.PROTECTED_ONLY
@@ -86,6 +111,8 @@ object RuntimePolicy {
                 "Only non-protected VMs are supported." in lines -> Capability.CUSTOM_CANDIDATE
             else -> Capability.UNAVAILABLE
         }
-        return Probe(state, output.trim().take(1400))
+        val usable = code == 0
+        return Probe(state, output.trim().take(1400),
+            protectedVm = usable && protected, nonProtectedVm = usable && nonProtected)
     }
 }

@@ -7,7 +7,7 @@ android {
     namespace = "io.github.cordihost"
     compileSdk = 36
     val cordiVersionCode = providers.gradleProperty("cordiVersionCode").orElse("7").get().toInt()
-    val cordiVersionName = providers.gradleProperty("cordiVersionName").orElse("0.7.0").get()
+    val cordiVersionName = providers.gradleProperty("cordiVersionName").orElse("0.7.1").get()
     val releaseStoreFile = providers.environmentVariable("CORDIHOST_RELEASE_KEYSTORE")
     val releaseStorePassword = providers.environmentVariable("CORDIHOST_RELEASE_STORE_PASSWORD")
     val releaseKeyAlias = providers.environmentVariable("CORDIHOST_RELEASE_KEY_ALIAS")

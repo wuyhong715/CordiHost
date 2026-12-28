@@ -55,6 +55,7 @@ class HostController(
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     internal val power = SessionPower(scope, SystemClock::elapsedRealtime)
     private val prefs = context.getSharedPreferences("host", Context.MODE_PRIVATE)
+    private val log = HostLog(context)
     private val initialNetwork = RuntimePolicy.networkMode(prefs.getString("network", null),
         prefs.contains("diskId"), prefs.getBoolean("https", false))
     private val instance = prefs.getString("diskId", null) ?: UUID.randomUUID().toString().replace("-", "")
@@ -113,6 +114,12 @@ class HostController(
     private val access = accessFactory(context, ::permissionChanged, ::connectionLost)
 
     init {
+        log.event(null, "controller", "created", mapOf(
+            "model" to "${Build.MANUFACTURER} ${Build.MODEL}",
+            "androidApi" to Build.VERSION.SDK_INT,
+            "machine" to machine,
+            "preference" to current.value.preference.name
+        ))
         if (!prefs.contains("network")) prefs.edit { putString("network", initialNetwork.name) }
         access.listen()
         refreshSoftwareVolume()
@@ -163,6 +170,7 @@ class HostController(
     fun requestAccess() = access.request()
 
     private fun permissionChanged(value: Access) {
+        log.event(current.value.runId, "permission", "state=${value.name}")
         current.update { it.copy(access = value) }
         permissionTimer?.cancel()
         if (value == Access.REQUESTING) {
@@ -174,7 +182,7 @@ class HostController(
         if (value != Access.GRANTED) {
             probedAt = null
             probeJob?.cancel()
-            if (current.value.backend == Backend.AVF && current.value.busy) connectionLost()
+            if (current.value.backend?.isAvf == true && current.value.busy) connectionLost()
             current.update {
                 it.copy(probe = initialProbe() ?: Probe(Capability.UNCHECKED), diskCapacity = null,
                     fixedCpuLimit = 1, cpuCount = configuredCpus(1))
@@ -187,16 +195,17 @@ class HostController(
 
     private fun releaseIfIdle() {
         val state = current.value
-        if (state.deleting || state.busy && state.backend == Backend.AVF) return
+        if (state.deleting || state.busy && state.backend?.isAvf == true) return
         service = null
         access.releaseService()
     }
 
     private fun connectionLost() {
+        log.event(current.value.runId, "permission", "Shizuku connection lost")
         probedAt = null
         service = null
         probeJob?.cancel()
-        if (current.value.backend == Backend.AVF && current.value.busy) {
+        if (current.value.backend?.isAvf == true && current.value.busy) {
             reason = "Shizuku 已断开，虚拟机连接中止"
             closeSession()
         }
@@ -212,20 +221,30 @@ class HostController(
         if (probeJob?.isActive == true) return
         val limit = initialProbe()
         if (limit?.capability == Capability.OLD_ANDROID) {
+            log.event(current.value.runId, "probe", "skipped", mapOf("reason" to limit.capability.name))
             current.update { it.copy(probe = limit) }
             return
         }
         current.update { it.copy(probe = Probe(Capability.CHECKING)) }
+        log.event(current.value.runId, "probe", "started", mapOf(
+            "access" to current.value.access.name,
+            "machine" to machine,
+            "androidApi" to Build.VERSION.SDK_INT
+        ))
         probeJob = scope.launch {
             try {
                 val found = withContext(Dispatchers.IO) { context.assets.list("guest")?.contains("manifest.json") == true }
                 if (!found) {
+                    log.event(current.value.runId, "probe", "guest manifest missing")
                     current.update { it.copy(probe = Probe(Capability.NO_IMAGE)) }
                     return@launch
                 }
                 val host = access.service()
                 service = host
                 val (answer, disk) = withContext(Dispatchers.IO) { host.probe() to host.diskCapacity(instance) }
+                log.event(current.value.runId, "probe", "vm info returned", mapOf(
+                    "diskGiB" to disk, "raw" to answer.take(16000)
+                ))
                 val detail = answer.substringAfter('\n', "")
                 val result = when (val code = answer.substringBefore('\n')) {
                     "MISSING" -> Probe(Capability.NO_TOOL)
@@ -234,10 +253,10 @@ class HostController(
                     "TIMEOUT" -> Probe(Capability.UNAVAILABLE, "vm info 超时")
                     else -> RuntimePolicy.parseVmInfo(code.toIntOrNull() ?: -1, detail)
                 }
-                val eligible = if (result.capability == Capability.CUSTOM_CANDIDATE && limit != null) {
+                val eligible = if (limit != null && (result.nonProtectedVm || result.protectedVm)) {
                     limit.copy(detail = result.detail)
                 } else result
-                val cpus = if (eligible.capability == Capability.CUSTOM_CANDIDATE) {
+                val cpus = if (eligible.nonProtectedVm || eligible.protectedVm) {
                     withContext(Dispatchers.IO) { host.fixedCpuLimit().coerceAtLeast(1) }
                 } else 1
                 probedAt = SystemClock.elapsedRealtime()
@@ -246,8 +265,16 @@ class HostController(
                     it.copy(probe = eligible, diskCapacity = disk, diskGiB = selected,
                         fixedCpuLimit = cpus, cpuCount = configuredCpus(cpus))
                 }
+                log.event(current.value.runId, "probe", "completed", mapOf(
+                    "capability" to eligible.capability.name,
+                    "protectedVm" to eligible.protectedVm,
+                    "nonProtectedVm" to eligible.nonProtectedVm,
+                    "diskGiB" to disk,
+                    "fixedCpuLimit" to cpus
+                ))
             } catch (e: Exception) {
                 if (e is CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
+                log.event(current.value.runId, "probe", "failed", throwable = e)
                 current.update { it.copy(probe = Probe(Capability.UNAVAILABLE, e.describe())) }
             } finally {
                 releaseIfIdle()
@@ -401,6 +428,20 @@ class HostController(
         val state = current.value
         if (!foreground || state.busy || state.deleting) return
         val target = state.selection ?: return
+        log.event(state.runId + 1, "session", "start requested", mapOf(
+            "backend" to target.name,
+            "preference" to state.preference.name,
+            "access" to state.access.name,
+            "capability" to state.probe.capability.name,
+            "protectedVm" to state.probe.protectedVm,
+            "nonProtectedVm" to state.probe.nonProtectedVm,
+            "memoryMiB" to state.memory,
+            "diskGiB" to state.diskGiB,
+            "cpuCount" to state.cpuCount,
+            "network" to state.networkMode.name,
+            "gfxstream" to state.avfGfxstream,
+            "gfxstreamEffective" to (state.avfGfxstream && target == Backend.AVF)
+        ))
         userStopped = false
         reason = null
         terminals.reset()
@@ -422,7 +463,7 @@ class HostController(
                 checkNotNull(withTimeoutOrNull(15000) { ready.await() }) { "前台服务未就绪" }
                 serviceStarting = null
                 if (!userStopped) problem = runOne(target)
-                if (target == Backend.AVF && problem != null && state.preference == Preference.AUTO &&
+                if (target.isAvf && problem != null && state.preference == Preference.AUTO &&
                     !userStopped && current.value.phase in listOf(Phase.PREPARING, Phase.BOOTING)) {
                     // Never forward pending guest input to the local Android user.
                     reason = null
@@ -435,6 +476,7 @@ class HostController(
                     problem = runOne(Backend.NATIVE)
                 }
             } catch (e: Exception) {
+                log.event(current.value.runId, "session", "start coroutine failed", throwable = e)
                 problem = e.describe()
             } finally {
                 serviceStarting = null
@@ -442,20 +484,27 @@ class HostController(
                 power.finish(id)
                 if (ready.isCompleted) context.stopService(intent)
                 val message = if (userStopped) null else reason ?: problem
+                log.event(current.value.runId, "session", "finished", mapOf(
+                    "backend" to target.name,
+                    "cancelled" to userStopped,
+                    "error" to message,
+                    "phase" to current.value.phase.name
+                ))
                 current.update {
                     it.copy(phase = if (message == null) Phase.IDLE else Phase.FAILED, progress = "",
                         error = message, started = 0, online = false, ableToForceStop = false, installPercent = null)
                 }
                 display.reset()
                 if (target == Backend.SOFTWARE) refreshSoftwareVolume()
-                if (target == Backend.AVF) probedAt = null
+                if (target.isAvf) probedAt = null
                 if (probedAt == null && current.value.access == Access.GRANTED && foreground) probe()
-                else if (target == Backend.AVF) releaseIfIdle()
+                else if (target.isAvf) releaseIfIdle()
             }
         }
     }
 
     private suspend fun runOne(backend: Backend): String? {
+        log.event(current.value.runId, "session", "backend setup", mapOf("backend" to backend.name))
         val parent = currentCoroutineContext().job
         val meter = Performance()
         display.performance = meter
@@ -476,6 +525,11 @@ class HostController(
                     service = host
                     withContext(Dispatchers.IO) { GuestSession(context, host, instance, current.value) }
                 }
+                Backend.PROTECTED -> {
+                    val host = access.service()
+                    service = host
+                    withContext(Dispatchers.IO) { GuestSession(context, host, instance, current.value) }
+                }
                 Backend.SOFTWARE -> SoftwareSession(context, instance, current.value,
                     current.value.softwareVirtioGpu)
                 Backend.NATIVE -> withContext(Dispatchers.IO) {
@@ -484,6 +538,9 @@ class HostController(
                 }
             }
             session = target
+            log.event(current.value.runId, "session", "session object created", mapOf(
+                "backend" to backend.name, "guest" to target.guest
+            ))
             if (userStopped) {
                 closeSession()
                 return null
@@ -491,7 +548,7 @@ class HostController(
             timeout = scope.launch {
                 delay(when (backend) {
                     Backend.SOFTWARE -> 600000L
-                    Backend.AVF -> 300000L
+                    Backend.AVF, Backend.PROTECTED -> 300000L
                     Backend.NATIVE -> 12000L
                 })
                 if (current.value.phase in listOf(Phase.PREPARING, Phase.BOOTING)) {
@@ -509,6 +566,10 @@ class HostController(
                         if (opened) return@run
                         if (target.guest) check(packet.type == "HELLO" && packet.text() == "debian-13 arm64 v1")
                         opened = true
+                        log.event(current.value.runId, "guest", "ready", mapOf(
+                            "backend" to backend.name, "hello" to packet.type,
+                            "caps" to current.value.guestCapabilities.joinToString(" ")
+                        ))
                         meter.ready()
                         if (target.guest) {
                             val modern = "public-v1" in current.value.guestCapabilities
@@ -523,7 +584,7 @@ class HostController(
                         current.update {
                             if (it.phase == Phase.STOPPING) it else it.copy(
                                 phase = Phase.ACTIVE, started = SystemClock.elapsedRealtime(), progress = "", installPercent = null,
-                                diskCapacity = if (backend == Backend.AVF) it.diskGiB else it.diskCapacity,
+                                diskCapacity = if (backend.isAvf) it.diskGiB else it.diskCapacity,
                                 softwareCapacity = if (backend == Backend.SOFTWARE) it.softwareDiskGiB else it.softwareCapacity,
                                 localShell = if (target.guest) it.localShell else packet.text()
                             )
@@ -535,7 +596,10 @@ class HostController(
                     }
                     "TCPOPEN", "UDPTX", "NETOPEN", "NETTX", "NETACK", "NETFIN", "NETOK", "NETDONE" -> network?.receive(packet)
                     "ACALL", "ACANCEL" -> if (target.guest && opened) endpoint.receive(packet)
-                    "WARNING" -> current.update { it.copy(error = packet.text().take(200)) }
+                    "WARNING" -> {
+                        log.event(current.value.runId, "guest-warning", packet.text())
+                        current.update { it.copy(error = packet.text().take(200)) }
+                    }
                     "PREP" -> if (!opened) {
                         val percent = packet.text().substringAfterLast(' ').toIntOrNull()?.takeIf { it in 0..100 }
                         if (percent != null) current.update {
@@ -545,6 +609,7 @@ class HostController(
                     }
                     "WIREOK" -> if (target.guest) WireMode.parse(packet.text())?.let { meter.wire(it.display, it.files) }
                     "BOOT" -> if (!opened) current.update {
+                        log.event(current.value.runId, "guest", "boot marker", mapOf("text" to packet.text()))
                         meter.booting()
                         if (it.phase == Phase.STOPPING) it else it.copy(
                             phase = Phase.BOOTING, installPercent = null,
@@ -555,19 +620,39 @@ class HostController(
                     }
                     "OUT", "TABOK", "TABOUT", "TABEND", "TABFAIL", "TABWARN" ->
                         if (opened) terminals.receive(packet)
-                    "JPEG", "PATCH", "ERROR" ->
+                    "ERROR" -> {
+                        log.event(current.value.runId, "guest-error", packet.text())
                         if (target.guest && session === target && current.value.activeGuest &&
                             !frames.trySend(packet).isSuccess) display.resync()
-                    "DESKERR", "WINDOWS", "CLIP" ->
+                    }
+                    "JPEG", "PATCH" ->
+                        if (target.guest && session === target && current.value.activeGuest &&
+                            !frames.trySend(packet).isSuccess) display.resync()
+                    "DESKERR" -> {
+                        log.event(current.value.runId, "desktop-error", packet.text())
+                        if (target.guest && opened) display.receive(packet)
+                    }
+                    "WINDOWS", "CLIP" ->
                         if (target.guest && opened) display.receive(packet)
                     "NATIVEREADY" -> if (target.guest) current.update {
                         it.copy(nativeDisplayActive = true, nativeDisplayFailed = false)
                     }
-                    "NATIVEFAIL" -> if (target.guest) nativeDisplayFailed(packet.text().take(200))
-                    "FAIL" -> failure = packet.text().take(480)
-                    "BYE" -> shutdown = true
-                    "LOG" -> current.update {
-                        it.copy(diagnostic = (it.diagnostic + packet.text().trim() + "\n").takeLast(2500))
+                    "NATIVEFAIL" -> if (target.guest) {
+                        log.event(current.value.runId, "native-display", packet.text())
+                        nativeDisplayFailed(packet.text().take(200))
+                    }
+                    "FAIL" -> {
+                        failure = packet.text().take(480)
+                        log.event(current.value.runId, "guest", "failure packet", mapOf("text" to packet.text()))
+                    }
+                    "BYE" -> {
+                        shutdown = true
+                        log.event(current.value.runId, "guest", "BYE")
+                    }
+                    "LOG" -> {
+                        val text = packet.text().trim()
+                        log.event(current.value.runId, "guest-log", text)
+                        current.update { it.copy(diagnostic = (it.diagnostic + text + "\n").takeLast(2500)) }
                     }
                 }
             }
@@ -580,6 +665,7 @@ class HostController(
                 else -> null
             }
         } catch (e: Exception) {
+            log.event(current.value.runId, "session", "backend failed", mapOf("backend" to backend.name), e)
             reason ?: e.describe()
         } finally {
             timeout?.cancel()
@@ -743,6 +829,7 @@ class HostController(
     fun stop() {
         val state = current.value
         if (!state.busy || state.phase == Phase.STOPPING) return
+        log.event(state.runId, "session", "stop requested", mapOf("backend" to state.backend?.name))
         userStopped = true
         enableBridge(false)
         network?.close()
@@ -763,12 +850,19 @@ class HostController(
 
     fun forceStop() {
         if (!current.value.ableToForceStop || current.value.phase != Phase.STOPPING) return
+        log.event(current.value.runId, "session", "force stop requested")
         closeSession()
+    }
+
+    internal fun exportDiagnosticLog(uri: Uri): Boolean {
+        val copied = log.copyTo(uri)
+        log.event(current.value.runId, "diagnostic", if (copied) "log exported" else "log export failed")
+        return copied
     }
 
     private fun closeSession() {
         val target = session ?: return
-        val remote = if (current.value.backend == Backend.AVF) service else null
+        val remote = if (current.value.backend?.isAvf == true) service else null
         scope.launch(Dispatchers.IO) {
             runCatching { remote?.stop() }
             terminals.disconnect(target)

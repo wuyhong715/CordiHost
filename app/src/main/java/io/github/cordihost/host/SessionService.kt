@@ -166,6 +166,7 @@ class SessionService : Service() {
         val name = when (state.backend) {
             Backend.NATIVE -> "本机终端"
             Backend.AVF -> "Debian · AVF"
+            Backend.PROTECTED -> "Debian · Protected AVF"
             Backend.SOFTWARE -> "Debian · 软件模拟"
             null -> "CordiHost"
         }

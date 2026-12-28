@@ -87,7 +87,7 @@ class ConsoleTest {
             .failureDetail("/virtual/disk" to "[磁盘]")
         assertTrue(detail.endsWith("[磁盘]/vm.json failed"))
         assertFalse(detail.contains("/virtual/disk"))
-        assertEquals(320, detail.length)
+        assertTrue(detail.length in 321..4096)
     }
 
     @Test fun fragmentedConsoleAndBootNoise() {

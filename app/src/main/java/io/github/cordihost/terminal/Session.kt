@@ -6,6 +6,7 @@ import android.system.Os
 import android.system.OsConstants
 import io.github.cordihost.avf.IVirtualMachineHost
 import io.github.cordihost.host.HostState
+import io.github.cordihost.host.Backend
 import io.github.cordihost.host.NetworkMode
 import java.io.Closeable
 import java.io.File
@@ -170,6 +171,9 @@ class GuestSession(context: Context, service: IVirtualMachineHost, instance: Str
                         service.startGfxstream(instance, state.memory, state.diskGiB, state.cpuCount,
                             state.networkMode == NetworkMode.INTERNET, metrics.widthPixels,
                             metrics.heightPixels, metrics.densityDpi, 60, it)
+                    } else if (state.backend == Backend.PROTECTED) {
+                        service.startProtected(instance, state.memory, state.diskGiB, state.cpuCount,
+                            state.networkMode == NetworkMode.INTERNET, it)
                     } else {
                         service.start(instance, state.memory, state.diskGiB, state.cpuCount,
                             state.networkMode == NetworkMode.INTERNET, it)
@@ -181,10 +185,11 @@ class GuestSession(context: Context, service: IVirtualMachineHost, instance: Str
                 throw e
             }
         }
+        val useGfxstream = state.avfGfxstream && state.backend == Backend.AVF
         return try {
-            open(state.avfGfxstream)
+            open(useGfxstream)
         } catch (gfxFailure: Exception) {
-            if (!state.avfGfxstream) throw gfxFailure
+            if (!useGfxstream) throw gfxFailure
             // Devices without the hidden framework gfxstream classes can still
             // use the established vm.json AVF path in the same session.
             open(false)

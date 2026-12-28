@@ -16,7 +16,7 @@ internal class ProcessErrors(input: InputStream, name: String) {
                     if (n < 0) break
                     synchronized(recent) {
                         recent.append(block, 0, n)
-                        if (recent.length > 2048) recent.delete(0, recent.length - 2048)
+                        if (recent.length > 16384) recent.delete(0, recent.length - 16384)
                     }
                 }
             }
@@ -27,6 +27,6 @@ internal class ProcessErrors(input: InputStream, name: String) {
         reader.join(800)
         var text = synchronized(recent) { recent.toString() }
         for ((path, label) in paths) text = text.replace(path, label)
-        return text.trim().takeLast(320)
+        return text.trim().takeLast(4096)
     }
 }

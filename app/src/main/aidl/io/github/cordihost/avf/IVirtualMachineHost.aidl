@@ -17,4 +17,6 @@ interface IVirtualMachineHost {
     void startGfxstream(String instance, int memoryMiB, int diskGiB, int cpuCount,
         boolean internet, int width, int height, int dpi, int refreshRate,
         in ParcelFileDescriptor console) = 9;
+    void startProtected(String instance, int memoryMiB, int diskGiB, int cpuCount,
+        boolean internet, in ParcelFileDescriptor console) = 10;
 }

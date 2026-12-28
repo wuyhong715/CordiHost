@@ -53,14 +53,14 @@ data class HostState(
     val bridgeAvailable: Boolean get() = phase == Phase.ACTIVE && (backend == Backend.NATIVE || "agent-v1" in guestCapabilities)
     val previewAvailable: Boolean get() = activeGuest && "preview-v1" in guestCapabilities
     val busy: Boolean get() = phase != Phase.IDLE && phase != Phase.FAILED
-    val selection: Backend? get() = RuntimePolicy.decide(preference, access, probe.capability)
-    val activeGuest: Boolean get() = phase == Phase.ACTIVE && (backend == Backend.AVF || backend == Backend.SOFTWARE)
+    val selection: Backend? get() = RuntimePolicy.decide(preference, access, probe)
+    val activeGuest: Boolean get() = phase == Phase.ACTIVE && (backend?.isAvf == true || backend == Backend.SOFTWARE)
     val workstation: Boolean get() = activeGuest && "surface-v1" in guestCapabilities
     val virtioGpuAvailable: Boolean get() = activeGuest && "virtio-gpu-v1" in guestCapabilities
     val drmAvailable: Boolean get() = activeGuest && "drm-v1" in guestCapabilities
     val eglAvailable: Boolean get() = activeGuest && "egl-userspace-v1" in guestCapabilities
     val vulkanAvailable: Boolean get() = activeGuest && "vulkan-userspace-v1" in guestCapabilities
-    val nativeDisplayAvailable: Boolean get() = activeGuest && avfGfxstream &&
+    val nativeDisplayAvailable: Boolean get() = backend == Backend.AVF && activeGuest && avfGfxstream &&
         "native-display-v1" in guestCapabilities
     val desktopDocuments: Boolean get() = workstation && "document-v1" in guestCapabilities
 }

@@ -140,13 +140,26 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
     @Synchronized
     override fun start(instance: String, memoryMiB: Int, diskGiB: Int, cpuCount: Int,
                        internet: Boolean, console: ParcelFileDescriptor) {
+        startInternal(instance, memoryMiB, diskGiB, cpuCount, internet, false, console)
+    }
+
+    @Synchronized
+    override fun startProtected(instance: String, memoryMiB: Int, diskGiB: Int, cpuCount: Int,
+                                internet: Boolean, console: ParcelFileDescriptor) {
+        startInternal(instance, memoryMiB, diskGiB, cpuCount, internet, true, console)
+    }
+
+    private fun startInternal(instance: String, memoryMiB: Int, diskGiB: Int, cpuCount: Int,
+                              internet: Boolean, protectedVm: Boolean, console: ParcelFileDescriptor) {
         try {
             enforceCaller()
             require(memoryMiB in RuntimePolicy.memoryChoices)
             require(diskGiB in RuntimePolicy.diskChoices)
             check(active == null) { "已有虚拟机正在运行" }
             val topology = RuntimePolicy.topology(cpuCount, if (cpuCount > 1) fixedLimit else 1)
-            val run = GuestRun(GuestStore(context, instance), memoryMiB, diskGiB, topology, internet, console)
+            val run = GuestRun(
+                GuestStore(context, instance), memoryMiB, diskGiB, topology, internet, protectedVm, console
+            )
             active = run
             thread(name = "avf-owner") {
                 try {
@@ -202,6 +215,7 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
         val diskGiB: Int,
         val topology: String,
         val internet: Boolean,
+        val protectedVm: Boolean,
         val console: ParcelFileDescriptor
     ) : CancellableRun {
         private val cancelled = AtomicBoolean(false)
@@ -228,16 +242,24 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
                 writer.write("CH1 $kind $body\n".toByteArray())
             }
             writer.use {
+                var vmLog: File? = null
                 try {
-                    val config = store.prepare(memoryMiB, diskGiB, internet) { status("PREP", it) }
-                    status("BOOT", "CordiHost")
+                    status("LOG", "stage=start mode=${if (protectedVm) "protected" else "non-protected"} memoryMiB=$memoryMiB diskGiB=$diskGiB cpuTopology=$topology internet=$internet")
+                    val config = store.prepare(memoryMiB, diskGiB, internet, protectedVm) { status("PREP", it) }
+                    status("LOG", "stage=config-ready protected=$protectedVm path=${config.path}")
+                    status("BOOT", if (protectedVm) "CordiHost protected" else "CordiHost")
+                    val vmLogFile = File(checkNotNull(config.parent), "vm.log")
+                    if (vmLogFile.exists()) check(vmLogFile.delete()) { "无法清理旧的 VMM 日志" }
+                    vmLog = vmLogFile
                     // AOSP vm run otherwise duplicates stdout for both the
-                    // serial console and VM log. Keep hvc0 byte-transparent.
+                    // serial console and VM log. Keep hvc0 byte-transparent
+                    // while retaining the VMM log for post-mortem reporting.
                     val process = ProcessBuilder(
                         VM, "run", "--name", "CordiHost", "--cpu-topology", topology,
-                        "--log", "/dev/null", config.path
+                        "--log", vmLogFile.path, config.path
                     ).start()
                     child = process
+                    status("LOG", "stage=process-started")
                     if (cancelled.get()) {
                         process.destroyForcibly()
                         return
@@ -261,15 +283,24 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
                     // vm run holds the AVF binder for the lifetime of the VM.
                     process.inputStream.use { input -> input.copyTo(writer, 32768) }
                     val code = process.waitFor()
+                    status("LOG", "stage=process-exit code=$code cancelled=${cancelled.get()}")
+                    readTail(vmLogFile)?.let { status("LOG", "stage=vm-log text=$it") }
                     if (code != 0 && !cancelled.get()) {
                         val detail = errors.failureDetail(checkNotNull(config.parent) to "[磁盘]")
+                        status("LOG", "stage=process-failure stderr=${detail.ifBlank { "<empty>" }}")
                         status("FAIL", "AVF 已退出（$code） $detail")
                     }
                 } catch (e: Exception) {
+                    vmLog?.let { readTail(it)?.let { text -> runCatching { status("LOG", "stage=vm-log text=$text") } } }
+                    status("LOG", "stage=exception type=${e.javaClass.name} message=${e.message ?: ""}")
                     runCatching { status("FAIL", (e.message ?: "AVF 启动失败").take(512)) }
                 }
             }
         }
+
+        private fun readTail(file: File): String? = runCatching {
+            if (!file.isFile) null else file.readText().takeLast(12000).trim().takeIf { it.isNotEmpty() }
+        }.getOrNull()
     }
 
     private class GfxstreamGuestRun(

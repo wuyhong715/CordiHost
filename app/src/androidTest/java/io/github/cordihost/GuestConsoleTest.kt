@@ -541,6 +541,10 @@ class GuestConsoleTest {
                                     refreshRate: Int, console: ParcelFileDescriptor) =
             start(instance, memoryMiB, diskGiB, cpuCount, internet, console)
 
+        override fun startProtected(instance: String, memoryMiB: Int, diskGiB: Int, cpuCount: Int,
+                                    internet: Boolean, console: ParcelFileDescriptor) =
+            error("Protected VM is not part of the unprotected QEMU fixture")
+
         override fun start(instance: String, memoryMiB: Int, diskGiB: Int, cpuCount: Int,
                            internet: Boolean, console: ParcelFileDescriptor) {
             check(!reject) { "模拟设备拒绝创建虚拟机" }

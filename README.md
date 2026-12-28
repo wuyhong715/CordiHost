@@ -4,7 +4,7 @@
 
 CordiHost 把一台 Debian 13 电脑装进 Android。手机竖着用手指操作，横过来接键盘和鼠标，打开的文件、窗口和终端都留在同一次会话中。可在虚拟机里安装 Linux 软件、写代码、运行本地服务，也可以把 Codex、Claude Code 等 Agent 作为普通 Linux 程序使用。宿主独立开发，不绑定模型或 Agent。
 
-**0.7.0** 支持限时锁屏运行、Android 端 OpenGL ES 桌面合成和 AVF gfxstream 实验路径。工作区的闪电按钮可以给本次会话设置唤醒时长。桌面设置可切换「GPU 优先」和「兼容模式」，查看渲染器、纹理上传量和提交耗时。[如何读数和复测](docs/performance.md)
+**0.7.1** 支持限时锁屏运行、Android 端 OpenGL ES 桌面合成和 AVF gfxstream 实验路径。工作区的闪电按钮可以给本次会话设置唤醒时长。桌面设置可切换「GPU 优先」和「兼容模式」，查看渲染器、纹理上传量和提交耗时。[如何读数和复测](docs/performance.md)
 
 首次公开发布请参阅[发布指南](docs/releasing.md)。
 
@@ -164,6 +164,8 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory ~/preview &
 
 若启动按钮不可用或虚拟机退出，在切换模式前查看「环境设置 → 设备诊断」。记录 Android 版本、内核架构、Shizuku 与 AVF 状态、错误提示即可。分享诊断前请隐去个人路径和实例目录名。需要先用终端时，可返回工作区选择「本机」。
 
+已完成的真机首轮记录见 [设备实测记录](docs/device-validation.md)。其中 V2463A（iQOO Neo 10 Pro+，骁龙 8e）只能提供受保护 VM，不能运行自定义 Guest 内核，也没有 GPU 虚拟化通道。该设备应使用软件模拟或本机兼容终端。
+
 ## 文件、目录和应用协作
 
 <p align="center">
@@ -240,13 +242,14 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | cordi mcp
 
 ## 运行边界
 
-- 系统 Shell 必须能使用 `MANAGE_VIRTUAL_MACHINE` 和 `USE_CUSTOM_VIRTUAL_MACHINE`。仅有 AVF 特性、系统 Linux 终端或 `/dev/kvm` 都不足以判定能启动。仅支持受保护虚拟机的设备无法使用这个自定义内核。请在「环境设置 → 设备诊断」看实际检测结果。
+- 系统 Shell 必须能使用 `MANAGE_VIRTUAL_MACHINE` 和 `USE_CUSTOM_VIRTUAL_MACHINE`。仅有 AVF 特性、系统 Linux 终端或 `/dev/kvm` 都不足以判定能启动。默认 AVF 使用非保护虚拟机。设备只提供 protected VM 时，可在模式选择中显式尝试「受保护 AVF（实验）」，但当前 Guest 内核仍可能因签名、pvmfw 或厂商策略被拒绝，失败细节会写入诊断日志。
 - 首版选用现成 Shizuku，宿主不保存 ADB 配对密钥。无线调试模式在设备重启后一般需要重新启动 Shizuku。若已启动的 Shizuku 使用 Root 身份，宿主还会要求单独确认。普通应用进程和本机 PTY 保持应用 UID。AVF 控制进程只在检测、磁盘管理或运行虚拟机时绑定，可以在 Shizuku 的应用管理中撤销授权。
 - AIDL 只接受固定的探测、启动、停止、磁盘查询与删除操作。配置文件和可执行路径由服务生成。只读取 APK 内的已校验镜像。终端输入发往来宾串口或本机 PTY，不能用来操作 Shizuku Shell。来宾用户为 `cordi`，允许在虚拟机内使用 `sudo`。
-- AVF 使用非保护虚拟机。磁盘位于 `/data/local/tmp/cordihost-<应用UID>-<随机实例ID>/`，目录权限为 0700。有同等调试权限的工具仍可访问，系统清理临时目录也可能删除它。重要资料应另行备份。卸载应用不会自动删除此目录，卸载或更换签名前请先在设置中清理。不同 CI 调试签名可能无法覆盖安装。
+- AVF 默认使用非保护虚拟机。磁盘位于 `/data/local/tmp/cordihost-<应用UID>-<随机实例ID>/`，目录权限为 0700。有同等调试权限的工具仍可访问，系统清理临时目录也可能删除它。受保护模式使用同一工作区目录，但 protected VM 的实例密钥与非保护实例不同，切换模式时可能需要重新校验或重新创建虚拟机。重要资料应另行备份。卸载应用不会自动删除此目录，卸载或更换签名前请先在设置中清理。不同 CI 调试签名可能无法覆盖安装。
 - 软件模拟不需要 Shizuku。QEMU 以应用 UID 启动，关闭模拟网卡、监视器和对外显示服务，通过标准输入输出的 virtio-console 与宿主通信。新版来宾用两个应用私有的 Unix 套接字分别发送图像和文件回复。各通道独立协商，不可用时对应数据经控制台传输。大文件传输途中断开时，请检查并重新导出文件。模拟盘放在应用私有的 `noBackupFilesDir`。**清除应用数据或卸载会删除软件模拟的系统盘和本机 HOME。** 两种 Debian 磁盘之间不会自动同步。
 - 本机兼容环境直接运行 APK 随附的原生工具，不依赖 PRoot。Git 提供内置命令和 HTTPS 传输，未附带 SSH、Perl 与外部 Git 脚本。它没有 Debian 的 glibc 和 apt，也不兼容整个 Termux 软件仓库。只运行可信命令，程序可使用手机网络并读写本应用自己的数据。设置里的网络选项只影响 Debian。
 - 图形模式使用 Xvfb、IceWM 和 XTest，前台按需请求 JPEG 整帧与 PNG/JPEG 变化区域。适合编辑、文件管理和轻量桌面，不提供 GPU 直通、音频转发或公网桌面监听。
+- 设备诊断会把探测、权限、镜像准备、`vm run` 进程退出码、VMM 日志尾部、stderr 尾部和 Guest 控制包写入应用私有的 JSONL 日志。日志在「环境设置 → 设备诊断 → 导出完整诊断日志」保存，文件会轮换保留最近几次运行。分享前请检查其中的设备信息和错误路径。
 
 ## 开发与验证
 

@@ -19,7 +19,7 @@ internal class GuestStore(
     parent: File = File("/data/local/tmp")
 ) {
     private val root = File(parent, GuestImage.folder(context.applicationInfo.uid, instance))
-    private val generated = GuestImage.names + listOf("vm.json", "install.part", "boot.version")
+    private val generated = GuestImage.names + listOf("vm.json", "install.part", "boot.version", "vm.log")
 
     private fun validateDirectory() {
         val st = Os.lstat(root.path)
@@ -63,7 +63,8 @@ internal class GuestStore(
         }
     }
 
-    fun prepare(memoryMiB: Int, diskGiB: Int = 4, internet: Boolean = false, progress: (String) -> Unit): File {
+    fun prepare(memoryMiB: Int, diskGiB: Int = 4, internet: Boolean = false,
+                protectedVm: Boolean = false, progress: (String) -> Unit): File {
         val requested = RuntimePolicy.diskBytes(diskGiB)
         if (!root.exists()) Os.mkdir(root.path, 448) // 0700
         validateDirectory()
@@ -120,7 +121,9 @@ internal class GuestStore(
                 it.fd.sync()
             }
         }
-        replace("vm.json") { it.write(image.config(root.path, memoryMiB, internet).toByteArray()) }
+        replace("vm.json") {
+            it.write(image.config(root.path, memoryMiB, internet, protectedVm).toByteArray())
+        }
         return File(root, "vm.json")
     }
 

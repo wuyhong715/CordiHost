@@ -173,6 +173,7 @@ private fun Home(
                     when (it) {
                         Preference.AUTO -> "自动"
                         Preference.AVF -> "仅 AVF"
+                        Preference.PROTECTED -> "受保护 AVF（实验）"
                         Preference.SOFTWARE -> "软件模拟"
                         Preference.NATIVE -> "本机"
                     }
@@ -245,7 +246,8 @@ private fun Brand() {
 @Composable
 private fun RuntimeCard(state: HostState, launch: (Boolean) -> Unit, stop: () -> Unit) {
     val backend = if (state.busy) state.backend else state.selection
-    val guest = backend == Backend.AVF || backend == Backend.SOFTWARE || backend == null && state.preference == Preference.AVF
+    val guest = backend?.isAvf == true || backend == Backend.SOFTWARE ||
+        backend == null && state.preference in setOf(Preference.AVF, Preference.PROTECTED)
     val active = state.phase == Phase.ACTIVE
     val callToAction = when {
         active -> if (guest) "进入桌面" else "进入终端"
@@ -278,6 +280,7 @@ private fun RuntimeCard(state: HostState, launch: (Boolean) -> Unit, stop: () ->
         Spacer(Modifier.height(5.dp))
         Text(when {
             state.software -> "软件模拟 · ARM64"
+            backend == Backend.PROTECTED -> "受保护 AVF · ARM64"
             guest -> "自托管 AVF · ARM64"
             backend == null -> "自动选择环境"
             else -> "共享 Android 内核 · 应用权限运行"
@@ -354,13 +357,16 @@ private fun Prerequisites(state: HostState, host: HostController, allowRoot: () 
         Capability.NO_IMAGE -> "未包含镜像"
         Capability.NO_TOOL -> "缺少 vm 工具"
         Capability.NO_VM -> "设备不支持"
-        Capability.PROTECTED_ONLY -> "仅支持受保护的虚拟机"
+        Capability.PROTECTED_ONLY -> if (state.preference == Preference.PROTECTED) "可尝试受保护虚拟机" else "仅支持受保护的虚拟机"
         Capability.PERMISSION -> "系统限制自定义虚拟机"
         Capability.UNAVAILABLE -> "检测失败"
-        Capability.CUSTOM_CANDIDATE -> if (state.activeGuest && state.backend == Backend.AVF) "已启动" else "可尝试启动"
+        Capability.CUSTOM_CANDIDATE -> if (state.activeGuest && state.backend?.isAvf == true) "已启动" else "可尝试启动"
     }
     val install = access == Access.MISSING || access == Access.OUTDATED
-    val canRun = vm == Capability.CUSTOM_CANDIDATE
+    val canRun = when (state.preference) {
+        Preference.PROTECTED -> state.probe.protectedVm
+        else -> vm == Capability.CUSTOM_CANDIDATE && state.probe.nonProtectedVm
+    }
     val instruction = when {
         vm == Capability.OLD_ANDROID || vm == Capability.WRONG_ABI -> "自托管 AVF 需要 Android 15 及以上的 ARM64 设备。本机可使用软件模拟桌面或兼容终端。"
         install -> "安装并启动 Shizuku 后，返回这里授权，即可检测自定义虚拟机支持情况。"
@@ -368,6 +374,8 @@ private fun Prerequisites(state: HostState, host: HostController, allowRoot: () 
         access == Access.DENIED -> "可重新申请授权。若未弹出提示，请在 Shizuku 的应用管理中允许 CordiHost。"
         access == Access.ROOT_CONSENT -> "当前服务以 Root 身份运行，需要额外确认。"
         access == Access.REQUESTING -> "请在 Shizuku 弹窗中确认授权。"
+        access == Access.GRANTED && state.preference == Preference.PROTECTED && canRun && !state.activeGuest ->
+            "已检测到受保护虚拟化能力。将尝试以 protected 配置启动当前 Guest，内核签名或设备策略不匹配时会在诊断日志中保留完整失败原因。"
         access == Access.GRANTED && canRun && !state.activeGuest -> "已检测到非保护虚拟化能力。首次启动会校验镜像并创建磁盘，建议预留 3 GiB 以上。"
         access == Access.GRANTED && !canRun && vm != Capability.CHECKING -> "系统未通过 AVF 检测。可使用本机终端，详细信息见诊断。"
         else -> null
@@ -428,6 +436,13 @@ private fun Details(
     openWeb: (PreviewPort) -> Unit
 ) {
     val context = LocalContext.current
+    val exportLog = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/x-ndjson")
+    ) { uri ->
+        if (uri != null && !host.exportDiagnosticLog(uri)) {
+            Toast.makeText(context, "无法导出诊断日志", Toast.LENGTH_SHORT).show()
+        }
+    }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconAction(Glyph.Back, "返回工作区", back)
@@ -469,14 +484,19 @@ private fun Details(
                         appendLine("内核  ${android.system.Os.uname().machine}")
                         appendLine("应用 ABI  ${Build.SUPPORTED_ABIS.joinToString()}")
                         appendLine("Shizuku  ${state.access}")
-                        append("AVF  ${state.probe.capability}")
+                        appendLine("AVF  ${state.probe.capability} · protected=${state.probe.protectedVm} · non-protected=${state.probe.nonProtectedVm}")
                         for (line in listOf(state.probe.detail, state.fallback, state.error, state.diagnostic)) {
                             if (!line.isNullOrBlank()) append("\n\n${line.trim()}")
                         }
                     }, fontFamily = FontFamily.Monospace, color = Muted, fontSize = 13.sp, lineHeight = 19.sp)
                 }
+                TextButton({ exportLog.launch("cordihost-diagnostics.jsonl") }) {
+                    Mark(Glyph.Download, Modifier.size(17.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("导出完整诊断日志")
+                }
             }
-            Text("CordiHost  0.7.0", fontSize = 13.sp, color = Muted, modifier = Modifier.padding(bottom = 24.dp))
+            Text("CordiHost  0.7.1", fontSize = 13.sp, color = Muted, modifier = Modifier.padding(bottom = 24.dp))
         }
     }
 }

@@ -64,11 +64,18 @@ class PolicyTest {
     @Test fun protectedOnlyAndKvmDoNotImplyCustomSupport() {
         val info = RuntimePolicy::parseVmInfo
         assertEquals(Capability.NO_VM, info(0, "VMs are not supported.\n/dev/kvm exists.").capability)
-        assertEquals(Capability.PROTECTED_ONLY, info(0, "Only protected VMs are supported.").capability)
+        val protected = info(0, "Only protected VMs are supported.")
+        assertEquals(Capability.PROTECTED_ONLY, protected.capability)
+        assertTrue(protected.protectedVm)
+        assertFalse(protected.nonProtectedVm)
+        assertFalse(info(1, "Only protected VMs are supported.").protectedVm)
         assertEquals(Capability.UNAVAILABLE, info(0, "/dev/kvm exists.").capability)
         assertEquals(Capability.UNAVAILABLE, info(1, "Both protected and non-protected VMs are supported.").capability)
         for (line in listOf("Only non-protected VMs are supported.", "Both protected and non-protected VMs are supported.")) {
-            assertEquals(Capability.CUSTOM_CANDIDATE, info(0, "$line\nHypervisor version: 1.0").capability)
+            val parsed = info(0, "$line\nHypervisor version: 1.0")
+            assertEquals(Capability.CUSTOM_CANDIDATE, parsed.capability)
+            assertEquals(line.startsWith("Both"), parsed.protectedVm)
+            assertTrue(parsed.nonProtectedVm)
         }
     }
 
@@ -81,5 +88,9 @@ class PolicyTest {
         }
         assertNull(RuntimePolicy.decide(Preference.AUTO, Access.GRANTED, Capability.CHECKING))
         assertEquals(Backend.NATIVE, RuntimePolicy.decide(Preference.AUTO, Access.MISSING, Capability.NO_VM))
+        assertEquals(Backend.PROTECTED, RuntimePolicy.decide(
+            Preference.PROTECTED, Access.GRANTED, Probe(Capability.PROTECTED_ONLY, protectedVm = true)
+        ))
+        assertNull(RuntimePolicy.decide(Preference.PROTECTED, Access.GRANTED, Probe(Capability.PROTECTED_ONLY)))
     }
 }
