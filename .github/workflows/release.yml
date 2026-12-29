@@ -160,7 +160,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             tag="${{ inputs.tag }}"
           fi
-          if gh release view "$tag" >/dev/null 2>&1; then
+          if gh release view --repo "${GITHUB_REPOSITORY}" "$tag" >/dev/null 2>&1; then
             gh release upload --repo "${GITHUB_REPOSITORY}" "$tag" dist/apks/* --clobber
           else
             gh release create --repo "${GITHUB_REPOSITORY}" "$tag" dist/apks/* \
