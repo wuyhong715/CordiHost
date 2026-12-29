@@ -149,12 +149,24 @@ jobs:
             :app:testDebugUnitTest :app:lintDebug \
             :app:assembleRelease \
             -PcordiVersionName="$version" -PcordiVersionCode="$version_code"
+          apksigner_path="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$apksigner_path"
+          # AGP 9 may leave legacy and v2 signing disabled in its generated
+          # signing config. Sign once more explicitly so OEM installers that
+          # still inspect JAR certificates accept the same release APK.
+          "$apksigner_path" sign \
+            --ks "$CORDIHOST_RELEASE_KEYSTORE" \
+            --ks-key-alias "$CORDIHOST_RELEASE_KEY_ALIAS" \
+            --ks-pass "pass:$CORDIHOST_RELEASE_STORE_PASSWORD" \
+            --key-pass "pass:$CORDIHOST_RELEASE_KEY_PASSWORD" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            app/build/outputs/apk/release/app-release.apk
           mkdir -p dist/apks
           cp app/build/outputs/apk/release/app-release.apk "dist/apks/CordiHost-${version}.apk"
           python3 scripts/check-apk.py "dist/apks/CordiHost-${version}.apk"
           (cd dist/apks && sha256sum "CordiHost-${version}.apk" > "CordiHost-${version}.apk.sha256")
-          apksigner_path="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
-          test -x "$apksigner_path"
           "$apksigner_path" verify --verbose --print-certs "dist/apks/CordiHost-${version}.apk" | tee "$RUNNER_TEMP/apksigner.txt"
           grep -q 'Verified using v1 scheme (JAR signing): true' "$RUNNER_TEMP/apksigner.txt"
           grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/apksigner.txt"
