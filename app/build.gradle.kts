@@ -36,12 +36,14 @@ android {
                 storePassword = releaseStorePassword.get()
                 keyAlias = releaseKeyAlias.get()
                 keyPassword = releaseKeyPassword.get()
-                // Keep the APK readable by OEM installers that still inspect
-                // the legacy JAR certificate, while retaining modern APK
-                // Signature Scheme v2 and v3 coverage.
+                // Keep the intermediate APK compatible with OEM installers
+                // that still inspect the legacy JAR certificate. The release
+                // workflow applies the final v1/v2 signing after AGP packaging.
                 enableV1Signing = true
                 enableV2Signing = true
-                enableV3Signing = true
+                // The release workflow re-signs with v1/v2 for OEM installer
+                // compatibility. Keep AGP from producing a v3-only interim APK.
+                enableV3Signing = false
             }
         }
     }

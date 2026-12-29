@@ -152,25 +152,27 @@ jobs:
           apksigner_path="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           test -x "$apksigner_path"
           # AGP 9 may leave legacy and v2 signing disabled in its generated
-          # signing config. Sign once more explicitly so OEM installers that
-          # still inspect JAR certificates accept the same release APK.
+          # signing config. Sign once more explicitly with the broadly
+          # accepted legacy JAR and v2 schemes. v3-only output is rejected by
+          # some OEM package installers even though Android itself supports it.
           "$apksigner_path" sign \
             --ks "$CORDIHOST_RELEASE_KEYSTORE" \
             --ks-key-alias "$CORDIHOST_RELEASE_KEY_ALIAS" \
             --ks-pass "pass:$CORDIHOST_RELEASE_STORE_PASSWORD" \
             --key-pass "pass:$CORDIHOST_RELEASE_KEY_PASSWORD" \
+            --min-sdk-version 21 \
             --v1-signing-enabled true \
             --v2-signing-enabled true \
-            --v3-signing-enabled true \
+            --v3-signing-enabled false \
             app/build/outputs/apk/release/app-release.apk
           mkdir -p dist/apks
           cp app/build/outputs/apk/release/app-release.apk "dist/apks/CordiHost-${version}.apk"
           python3 scripts/check-apk.py "dist/apks/CordiHost-${version}.apk"
           (cd dist/apks && sha256sum "CordiHost-${version}.apk" > "CordiHost-${version}.apk.sha256")
           "$apksigner_path" verify --verbose --print-certs "dist/apks/CordiHost-${version}.apk" | tee "$RUNNER_TEMP/apksigner.txt"
-          grep -q 'Verified using v1 scheme (JAR signing): true' "$RUNNER_TEMP/apksigner.txt"
           grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/apksigner.txt"
-          grep -q 'Verified using v3 scheme (APK Signature Scheme v3): true' "$RUNNER_TEMP/apksigner.txt"
+          "$apksigner_path" verify --verbose --min-sdk-version 21 "dist/apks/CordiHost-${version}.apk" | tee "$RUNNER_TEMP/apksigner-legacy.txt"
+          grep -q 'Verified using v1 scheme (JAR signing): true' "$RUNNER_TEMP/apksigner-legacy.txt"
       - uses: actions/upload-artifact@v7
         with:
           name: CordiHost-release
