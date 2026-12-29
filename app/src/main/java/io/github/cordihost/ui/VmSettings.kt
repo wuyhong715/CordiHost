@@ -36,7 +36,7 @@ internal fun VmResources(
     state: HostState, memory: (Int) -> Unit, disk: (Int) -> Unit, cpu: (Int) -> Unit,
     mode: (NetworkMode) -> Unit, wipe: () -> Unit, usage: () -> NetworkUsage?,
     avfMode: (Preference) -> Unit,
-    softwareVirtioGpu: (Boolean) -> Unit = {}, avfGfxstream: (Boolean) -> Unit = {}
+    avfGfxstream: (Boolean) -> Unit = {}
 ) {
     val editable = !state.busy && !state.deleting
     val context = LocalContext.current
@@ -46,12 +46,20 @@ internal fun VmResources(
         }
     }
     Section(when {
-        state.software -> "Debian · 软件模拟"
+        state.preference == Preference.PROOT -> "Debian · PRoot"
         state.preference == Preference.PROTECTED -> "Debian · 受保护 AVF（实验）"
         else -> "Debian · 自托管 AVF"
     }) {
-        if (!state.software) {
-            Choice(
+        if (state.preference == Preference.PROOT) {
+            Text("PRoot 使用完整 Debian 用户空间，不创建 AVF 虚拟磁盘。", color = TextMain,
+                fontWeight = FontWeight.Medium)
+            Hint("首次启动会把 APK 内的 Debian rootfs 解压到应用私有空间。PRoot 没有 GPU 直通和硬件虚拟化，网络直接继承 Android 应用网络。")
+            available?.let { free ->
+                Text("手机可用空间 · " + Formatter.formatShortFileSize(context, free),
+                    color = Muted, fontSize = 14.sp)
+            }
+        } else {
+        Choice(
                 listOf(Preference.AUTO, Preference.AVF, Preference.PROTECTED),
                 state.preference,
                 {
@@ -72,7 +80,6 @@ internal fun VmResources(
                 Preference.PROTECTED -> "使用 protected AVF。设备需支持 protected VM，Guest 内核和设备策略仍由系统校验。"
                 else -> ""
             })
-        }
         val maximum = state.deviceMemoryMiB.coerceAtLeast(1536)
         ResourceMenu("内存", state.memory, RuntimePolicy.memoryChoices.filter { it <= maximum },
             editable, { if (it == 1536) "1.5 GiB" else (it / 1024).toString() + " GiB" }, memory)
@@ -87,17 +94,7 @@ internal fun VmResources(
                 else -> "$value 核"
             }
         }
-        if (state.software) {
-            ResourceMenu("模拟 CPU", state.processorCount, (1..state.softwareCpuLimit).toList(),
-                editable, cpuName, cpu)
-            Hint("增加模拟核心会消耗更多电量。软件模式和 AVF 各自保留独立的系统盘。")
-            Choice(listOf(false, true), state.softwareVirtioGpu,
-                { if (it) "virtio-gpu（实验）" else "兼容显示" }, softwareVirtioGpu,
-                enabled = editable, modifier = Modifier.background(Ink, RoundedCornerShape(16.dp)))
-            Hint(if (state.softwareVirtioGpu)
-                "下次启动会向 QEMU 添加 virtio-gpu-pci，并在 Debian 中暴露 DRM card/render 节点。部分 Termux QEMU 版本会与专用显示通道冲突，启动失败时请切回兼容显示。"
-                else "兼容显示使用独立 virtio-serial 通道。启用 virtio-gpu 后需要重新启动来宾才会生效。")
-        } else if (state.fixedCpuLimit > 1) {
+        if (state.fixedCpuLimit > 1) {
             ResourceMenu("CPU 拓扑", state.processorCount, (RuntimePolicy.MATCH_HOST..state.fixedCpuLimit).toList(),
                 editable, cpuName, cpu)
         } else {
@@ -105,7 +102,7 @@ internal fun VmResources(
             Choice(listOf(RuntimePolicy.MATCH_HOST, 1), state.processorCount, cpuName, cpu, enabled = editable,
                 modifier = Modifier.background(Ink, RoundedCornerShape(16.dp)))
         }
-        if (!state.software) {
+        if (state.preference != Preference.PROOT) {
             Choice(listOf(false, true), state.avfGfxstream && state.preference != Preference.PROTECTED,
                 { if (it) "gfxstream + 宿主 Surface（实验）" else "AVF 兼容显示" }, avfGfxstream,
                 enabled = editable && state.preference != Preference.PROTECTED,
@@ -134,31 +131,33 @@ internal fun VmResources(
                 Hint("虚拟容量超过手机剩余空间。请留意实际占用量，空间用尽时来宾写入会失败。")
             }
         }
-        Hint("磁盘按写入量占用手机空间，只能扩容。" + if (state.software)
-            "此盘存放在应用私有空间。卸载或清除应用数据会删除磁盘，请提前备份。"
-            else "系统可能清理 /data/local/tmp 中的磁盘，卸载前请导出数据并删除磁盘。")
+        Hint("磁盘按写入量占用手机空间，只能扩容。系统可能清理 /data/local/tmp 中的磁盘，卸载前请导出数据并删除磁盘。")
         if (state.disk == true) {
-            TextButton(wipe, enabled = editable && (state.software || state.probe.capability != Capability.CHECKING)) {
+            TextButton(wipe, enabled = editable && state.probe.capability != Capability.CHECKING) {
                 Mark(Glyph.Trash, tint = if (editable) Alert else Muted)
                 Spacer(Modifier.width(6.dp))
                 Text(if (state.deleting) "正在删除" else "删除虚拟磁盘", color = if (editable) Alert else Muted)
             }
-        } else Text(if (state.disk == false) "尚未创建磁盘" else if (state.software) "等待检查磁盘" else "授权后检查磁盘", color = Muted)
+        } else Text(if (state.disk == false) "尚未创建磁盘" else "授权后检查磁盘", color = Muted)
+        }
     }
     Section("Debian 网络") {
-        Choice(NetworkMode.entries, state.networkMode, {
+        if (state.preference == Preference.PROOT) {
+            Indicator("PRoot 直连 Android 网络", Mint)
+            Hint("PRoot 不使用 AVF 的离线、HTTPS 代理或公网隔离选项。所有 Linux 网络请求都由当前 Android 应用 UID 发起。")
+        } else Choice(NetworkMode.entries, state.networkMode, {
             when (it) {
                 NetworkMode.OFFLINE -> "离线"
                 NetworkMode.HTTPS -> "仅 HTTPS"
                 NetworkMode.INTERNET -> "公网"
             }
         }, mode, enabled = editable)
-        Hint(when (state.networkMode) {
+        if (state.preference != Preference.PROOT) Hint(when (state.networkMode) {
             NetworkMode.OFFLINE -> "不提供外网连接。仍可从手机访问主动映射的来宾服务。"
             NetworkMode.HTTPS -> "只通过代理访问公网域名的 443 端口，适用于 APT 和支持 HTTPS_PROXY 的软件。"
             NetworkMode.INTERNET -> "使用手机网络流量，支持公网 TCP、UDP 和系统 DNS。普通程序可直接联网。默认不开放任何入站端口。"
         })
-        if (state.activeGuest && state.networkMode != NetworkMode.OFFLINE) {
+        if (state.activeGuest && (state.preference == Preference.PROOT || state.networkMode != NetworkMode.OFFLINE)) {
             val fallback = state.networkMode == NetworkMode.INTERNET && !state.publicNetwork
             Indicator(when {
                 !state.online -> "等待网络就绪"

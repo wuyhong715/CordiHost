@@ -1,6 +1,8 @@
 package io.github.cordihost.ui
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.cordihost.agent.AgentActivity
 import io.github.cordihost.agent.FolderGrant
 import io.github.cordihost.agent.FolderState
+import io.github.cordihost.agent.McpHttpServer
 import io.github.cordihost.host.*
 
 @Composable
@@ -35,6 +38,7 @@ internal fun AgentScreen(
 ) {
     val folders by host.agent.folders.state.collectAsStateWithLifecycle()
     val activity by host.agent.activity.collectAsStateWithLifecycle()
+    val mcp by host.mcpServer.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var addWritable by rememberSaveable { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -45,7 +49,7 @@ internal fun AgentScreen(
         }
     }
     AgentContent(
-        state, folders, activity, back, host::enableBridge, { writable ->
+        state, folders, activity, mcp, back, host::enableBridge, host::enableExternalMcp, host::rotateExternalMcp, { writable ->
             addWritable = writable
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
                 if (writable) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
@@ -58,11 +62,13 @@ internal fun AgentScreen(
 
 @Composable
 internal fun AgentContent(
-    state: HostState, folders: FolderState, activity: AgentActivity?,
-    back: () -> Unit, enable: (Boolean) -> Unit, choose: (Boolean) -> Unit,
+    state: HostState, folders: FolderState, activity: AgentActivity?, mcp: McpHttpServer.State,
+    back: () -> Unit, enable: (Boolean) -> Unit, enableMcp: (Boolean) -> Unit,
+    rotateMcp: (String) -> Unit, choose: (Boolean) -> Unit,
     revoke: (FolderGrant) -> Unit, cancel: () -> Unit,
     addPort: (Int, Int) -> Unit, removePort: (Int) -> Unit, openWeb: (PreviewPort) -> Unit
 ) {
+    val context = LocalContext.current
     var writable by rememberSaveable { mutableStateOf(false) }
     var remove by rememberSaveable { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -75,6 +81,50 @@ internal fun AgentContent(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
+            Section("外部 MCP") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Indicator(if (mcp.running) "仅本机回环地址" else "未运行",
+                        if (mcp.running) Mint else TextMain, Modifier.weight(1f))
+                    Switch(mcp.running, enableMcp, enabled = state.activeGuest,
+                        modifier = Modifier.semantics { contentDescription = "开启外部 MCP" })
+                }
+                Hint(if (state.activeGuest)
+                    "开启后，当前 Linux 会话可通过 URL 提供给同一台设备上的 Agent。停止会话或关闭开关会立即撤销。"
+                    else "启动 PRoot 或 AVF Linux 会话后才能开启外部 MCP。")
+                if (mcp.running) {
+                    mcp.android?.let { endpoint ->
+                        Column {
+                            SelectionContainer {
+                                Text("Android MCP\n${endpoint.url}\nBearer ${endpoint.token}",
+                                    fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = Mint)
+                            }
+                            Row {
+                                TextButton({
+                                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
+                                        ClipData.newPlainText("CordiHost Android MCP", endpoint.url + "\nBearer " + endpoint.token))
+                                }) { Text("复制") }
+                                TextButton({ rotateMcp(endpoint.path) }) { Text("重新生成") }
+                            }
+                        }
+                    }
+                    mcp.linux?.let { endpoint ->
+                        Column {
+                            SelectionContainer {
+                                Text("Linux MCP\n${endpoint.url}\nBearer ${endpoint.token}",
+                                    fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = Mint)
+                            }
+                            Row {
+                                TextButton({
+                                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
+                                        ClipData.newPlainText("CordiHost Linux MCP", endpoint.url + "\nBearer " + endpoint.token))
+                                }) { Text("复制") }
+                                TextButton({ rotateMcp(endpoint.path) }) { Text("重新生成") }
+                            }
+                        }
+                    }
+                    Hint("URL 只监听 127.0.0.1。请将 URL 与 Bearer token 一起填入 MCP 客户端配置，不要分享给其他人。")
+                }
+            }
             Section("Android 工具") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Indicator(

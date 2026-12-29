@@ -18,10 +18,11 @@ manifest = {
     'files': {},
 }
 # A .gz asset is transparently unpacked and renamed by Android Gradle Plugin.
-for name in ('kernel', 'initrd', 'root.img'):
-    path = (out if name == 'root.img' else assets) / name
+for name in ('kernel', 'initrd', 'root.img', 'proot-rootfs.tar'):
+    path = (out if name in ('root.img', 'proot-rootfs.tar') else assets) / name
     digest = hashlib.sha256()
-    with path.open('rb') as src, (assets / (name + '.chz')).open('wb') as archive:
+    output_name = 'proot-rootfs.chz' if name == 'proot-rootfs.tar' else name + '.chz'
+    with path.open('rb') as src, (assets / output_name).open('wb') as archive:
         if name == 'root.img':
             members = GzipMembers(archive)
             entry = pack_disk(src, members)

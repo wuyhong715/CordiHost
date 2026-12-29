@@ -9,6 +9,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.StringWriter
 import java.time.Instant
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Small, append-only diagnostic journal for the host process.
@@ -21,6 +24,25 @@ internal class HostLog(private val context: Context) {
     private val directory = File(context.filesDir, "diagnostics")
     private val current = File(directory, "host.jsonl")
     private val lock = Any()
+    private data class Entry(val line: String, val important: Boolean)
+    private val queue = LinkedBlockingQueue<Entry>(512)
+    private val writer = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "cordi-host-log").apply { isDaemon = true }
+    }
+
+    init {
+        writer.execute {
+            while (!Thread.currentThread().isInterrupted) {
+                try {
+                    write(queue.take().line)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                } catch (failure: Throwable) {
+                    Log.w(TAG, "Unable to persist diagnostic event", failure)
+                }
+            }
+        }
+    }
 
     fun event(
         runId: Long?, stage: String, message: String,
@@ -45,26 +67,44 @@ internal class HostLog(private val context: Context) {
                 put("exception", sanitize(stack.toString()).take(8000))
             }
         }.toString()
-        synchronized(lock) {
-            runCatching {
-                directory.mkdirs()
-                rotateIfNeeded()
-                FileOutputStream(current, true).use { output ->
-                    output.write((line + "\n").toByteArray(Charsets.UTF_8))
-                }
-            }.onFailure { Log.w(TAG, "Unable to persist diagnostic event", it) }
+        val important = stage in setOf("session", "permission", "probe", "migration", "diagnostic") ||
+            stage.endsWith("-error")
+        if (!queue.offer(Entry(line + "\n", important)) && important) {
+            // Preserve lifecycle and failure evidence when a burst of guest
+            // packets fills the bounded queue.
+            queue.poll()
+            if (!queue.offer(Entry(line + "\n", true))) write(line + "\n")
         }
         Log.i(TAG, "$stage: ${sanitize(message).take(512)}")
     }
 
-    fun copyTo(uri: Uri): Boolean = synchronized(lock) {
-        runCatching {
+    fun copyTo(uri: Uri): Boolean {
+        flush()
+        return synchronized(lock) {
+            runCatching {
             context.contentResolver.openOutputStream(uri, "wt").use { output ->
                 checkNotNull(output) { "无法打开日志目标" }
                 output.write(allText().toByteArray(Charsets.UTF_8))
             }
             true
-        }.getOrDefault(false)
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun write(line: String) {
+        synchronized(lock) {
+            runCatching {
+                directory.mkdirs()
+                rotateIfNeeded()
+                FileOutputStream(current, true).use { output ->
+                    output.write(line.toByteArray(Charsets.UTF_8))
+                }
+            }.onFailure { Log.w(TAG, "Unable to persist diagnostic event", it) }
+        }
+    }
+
+    private fun flush() {
+        runCatching { writer.submit<Unit> {}.get(2, TimeUnit.SECONDS) }
     }
 
     private fun allText(maxChars: Int = 2 * 1024 * 1024): String {

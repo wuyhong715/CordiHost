@@ -167,7 +167,7 @@ class SessionService : Service() {
             Backend.NATIVE -> "本机终端"
             Backend.AVF -> "Debian · AVF"
             Backend.PROTECTED -> "Debian · Protected AVF"
-            Backend.SOFTWARE -> "Debian · 软件模拟"
+            Backend.PROOT -> "Debian · PRoot"
             null -> "CordiHost"
         }
         val status = when (state.phase) {

@@ -68,10 +68,12 @@ abstract class Session(val guest: Boolean) : Closeable {
         coroutineScope {
             val writer = launch {
                 try {
+                    val buffered = output.buffered(64 * 1024)
                     // select is biased. Reserve room for keyboard, mouse and
                     // frame requests even if a download saturates the queue.
                     // Every eighth input lets pending bulk traffic run first.
                     var burst = 0
+                    var bulkWrites = 0
                     while (true) {
                         val preferBulk = burst >= 8
                         val bytes = if (inputs == null) queue.receive() else select {
@@ -79,8 +81,12 @@ abstract class Session(val guest: Boolean) : Closeable {
                             inputs.onReceive { burst = minOf(burst + 1, 8); it }
                             if (!preferBulk) queue.onReceive { burst = 0; it }
                         }
-                        output.write(encode(bytes))
-                        output.flush()
+                        buffered.write(encode(bytes))
+                        val immediate = ConsoleCodec.interactive(bytes) || bytes.size < 4096
+                        if (immediate || ++bulkWrites >= 4) {
+                            buffered.flush()
+                            bulkWrites = 0
+                        }
                     }
                 } catch (_: java.io.IOException) {
                     close()

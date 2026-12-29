@@ -201,6 +201,9 @@ PY
 chroot "$root" fc-cache --system-only --force
 chroot "$root" dpkg-query -W -f='${binary:Package}\t${Version}\n' > /out/packages.txt
 du -sh "$root"
+# Keep a directory-form userspace for PRoot. The APK bundles this archive
+# separately from the AVF ext4 image, so PRoot can use ordinary writable files.
+tar --numeric-owner --sort=name --mtime='UTC 1970-01-01' -C "$root" -cf /out/proot-rootfs.tar .
 truncate -s 4G /out/root.img
 mkfs.ext4 -q -F -m 1 -L cordiroot -d "$root" /out/root.img
 e2fsck -fn /out/root.img

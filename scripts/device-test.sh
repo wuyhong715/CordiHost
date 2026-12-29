@@ -11,8 +11,7 @@ capture() {
     if [[ -n "${log_pid:-}" ]]; then kill "$log_pid" 2>/dev/null || true; fi
     adb exec-out screencap -p > evidence/last-screen.png || true
     for file in home terminal power desktop-graphics desktop-compatibility desktop-restored linux linux-decoded android-desktop exchange agent consent preview folder browser resources traffic incoming \
-        browser-debug picker-debug incoming-debug software-terminal software-desktop software-debug software-home software-device \
-        software-tabs software-progress \
+        browser-debug picker-debug incoming-debug \
         desktop-picker desktop-settings desktop-performance desktop-portrait desktop-fullscreen desktop-keyboard desktop-windows desktop-files \
         desktop-editor desktop-software desktop-clipboard desktop-images desktop-file-copy desktop-maximized desktop-scroll \
         desktop-installed desktop-geany desktop-debug desktop-resize-debug; do
@@ -20,7 +19,7 @@ capture() {
             adb exec-out run-as io.github.cordihost cat "files/$file.png" > "evidence/$file.png"
         fi
     done
-    for file in tiles gles resize power presentation scroll software-power; do
+    for file in tiles gles resize power presentation scroll; do
         if adb shell run-as io.github.cordihost test -s "files/$file.json"; then
             adb exec-out run-as io.github.cordihost cat "files/$file.json" > "evidence/$file.json"
         fi
@@ -108,20 +107,8 @@ adb install -r dist/apks/instrumentation.apk
 adb shell cmd package wait-for-handler --timeout 45000
 adb shell cmd package wait-for-background-handler --timeout 45000
 wait_for_launcher after-install
-test_class=io.github.cordihost.SoftwareSessionTest
 runner=io.github.cordihost.test/io.github.cordihost.HostTestRunner
-if [[ "${1:-console}" = software ]]; then
-    adb logcat -T 1 -s CordiCheck:I CordiDisplay:W AndroidRuntime:E lmkd:I libc:E > evidence/progress.txt &
-    log_pid=$!
-    soak=false
-    if [[ "${2:-short}" = soak ]]; then soak=true; fi
-    adb shell am instrument -w -r -e class "$test_class" -e cordiScreenTest true -e cordiSoak "$soak" "$runner" | tee evidence/device.txt
-    grep -Eq 'OK \(1 test\)' evidence/device.txt
-    adb shell run-as io.github.cordihost test -s files/software-power.json
-    exit
-fi
-# Exercise actual notification actions in the console suite. The software
-# suite runs with Android 13+ notification permission left ungranted.
+# Exercise actual notification actions in the console suite.
 adb shell pm grant io.github.cordihost android.permission.POST_NOTIFICATIONS
 # Give the system picker a fresh fixture in this temporary emulator. Only
 # the system confirmation dialog can grant CordiHost access to this tree.

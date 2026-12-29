@@ -9,10 +9,10 @@ enum class Capability {
     PROTECTED_ONLY, PERMISSION, UNAVAILABLE, CUSTOM_CANDIDATE
 }
 
-enum class Backend { AVF, PROTECTED, SOFTWARE, NATIVE }
+enum class Backend { AVF, PROTECTED, PROOT, NATIVE }
 val Backend.isAvf: Boolean get() = this == Backend.AVF || this == Backend.PROTECTED
 enum class NetworkMode { OFFLINE, HTTPS, INTERNET }
-enum class Preference { AUTO, AVF, PROTECTED, SOFTWARE, NATIVE }
+enum class Preference { AUTO, AVF, PROTECTED, PROOT, NATIVE }
 enum class Phase { IDLE, PREPARING, BOOTING, ACTIVE, STOPPING, FAILED }
 
 data class Probe(
@@ -30,10 +30,6 @@ object RuntimePolicy {
     val diskChoices = listOf(4, 8, 16, 32, 64, 128, 256, 512, 1024)
     const val GIB = 1024L * 1024 * 1024
     const val MATCH_HOST = 0
-
-    /** On a dual-core phone two TCG workers can crowd out Android input,
-     * especially while a virtual keyboard or the WebView is starting. */
-    fun defaultSoftwareCpus(processors: Int): Int = if (processors <= 2) 1 else 2
 
     /** The two original values work across AVF revisions. Fixed counts
      * above one require a newer vm parser and enough host processors. */
@@ -77,7 +73,7 @@ object RuntimePolicy {
         return when (preference) {
             Preference.AVF -> if (canAttempt) Backend.AVF else null
             Preference.PROTECTED -> if (canAttemptProtected) Backend.PROTECTED else null
-            Preference.SOFTWARE -> Backend.SOFTWARE
+            Preference.PROOT -> Backend.PROOT
             Preference.NATIVE -> Backend.NATIVE
             Preference.AUTO -> when {
                 canAttempt -> Backend.AVF

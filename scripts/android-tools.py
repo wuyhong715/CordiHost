@@ -23,8 +23,8 @@ programs = {
     'bin/busybox': 'libbusybox.so',
     'bin/curl': 'libcordicurl.so',
     'bin/git': 'libcordigit.so',
-    'bin/qemu-system-aarch64': 'libcordiqemu.so',
     'bin/rg': 'libcordirg.so',
+    'bin/proot': 'libcordiproot.so',
     'libexec/git-core/git-remote-http': 'libcordigitremote.so',
 }
 renamed = {
@@ -41,6 +41,7 @@ renamed = {
     'libjack.so.0': 'libcordijack.so',
     'libjpeg.so.8': 'libcordijpeg.so',
     'liblzma.so.5': 'libcordilzma.so',
+    'libtalloc.so.2': 'libcorditalloc.so',
     'libncursesw.so.6': 'libcordincursesw.so',
     'libnettle.so.8': 'libcordinettle.so',
     'libssl.so.4': 'libcordissl.so',
@@ -120,9 +121,6 @@ def notices(usr):
     for item in sorted((usr / 'share/doc').glob('*/*')):
         if item.name.lower().startswith(('copyright', 'license', 'copying', 'notice')) and item.is_file():
             shutil.copyfile(item, folder / f'{item.parent.name}-{item.name}.txt')
-    # The Termux QEMU subpackage ships its GPL notice in qemu-common,
-    # whose x86 firmware and other boards are not used for direct ARM boot.
-    shutil.copyfile(usr / 'share/LICENSES/GPL-2.0.txt', folder / 'qemu-GPL-2.0.txt')
     shutil.copyfile('THIRD_PARTY.md', folder / 'sources.txt')
     shutil.copyfile(usr / 'etc/tls/cert.pem', assets / 'ca.pem')
     shutil.copyfile(lock, assets / 'android-tools.json')

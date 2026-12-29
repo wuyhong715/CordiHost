@@ -5,6 +5,7 @@ import os
 import pwd
 import select
 import termios
+import sys
 import tty
 
 # Python -I intentionally ignores user-controlled module paths.
@@ -30,6 +31,7 @@ def configure_session():
     # Xorg modesetting module. Otherwise Xvfb remains the first attempt.
     native_display = (os.environ.get('CORDI_NATIVE_DISPLAY') == '1' and
                       'drm-xorg-v1' in graphics.capabilities())
+    direct_network = os.environ.get('CORDI_DIRECT_NETWORK') == '1'
     user = pwd.getpwnam('cordi')
     os.initgroups(user.pw_name, user.pw_gid)
     os.setgid(user.pw_gid)
@@ -44,13 +46,15 @@ def configure_session():
     )
     if native_display:
         os.environ['CORDI_NATIVE_DISPLAY'] = '1'
-    if not os.path.exists('/run/cordi-public'):
+    if not direct_network and not os.path.exists('/run/cordi-public'):
         os.environ.update(HTTPS_PROXY='http://127.0.0.1:3128', https_proxy='http://127.0.0.1:3128')
     os.chdir(user.pw_dir)
 
 
-def session(serial):
-    console = wire.Console(serial, wire.output_port(wire.DISPLAY), wire.output_port(wire.FILE_REPLIES))
+def session(serial, output=None):
+    frames = None if output is not None else wire.output_port(wire.DISPLAY)
+    replies = None if output is not None else wire.output_port(wire.FILE_REPLIES)
+    console = wire.Console(serial, frames, replies, output)
     configure_session()
     emit = console.emit
 
@@ -76,6 +80,10 @@ def session(serial):
         caps += b' display-port-v1'
     if console.replies is not None:
         caps += b' reply-port-v1'
+    if output is not None:
+        # PRoot runs as the Android application UID and inherits its network.
+        # There is no TUN relay or guest network mode on this path.
+        caps += b' direct-network-v1'
     emit(b'CAPS', caps)
     emit(b'HELLO', b'debian-13 arm64 v1')
     if os.path.exists('/run/cordi-resize-failed'):
@@ -130,7 +138,13 @@ def session(serial):
 
 
 if __name__ == '__main__':
-    port = os.open('/dev/hvc0', os.O_RDWR | os.O_NOCTTY | os.O_CLOEXEC)
-    tty.setraw(port, termios.TCSANOW)
-    wire.write_all(port, b'\n')
-    session(port)
+    if '--stdio' in sys.argv[1:]:
+        # PRoot has no virtio console. Standard input/output remain a raw
+        # framed byte stream owned by the host process.
+        os.environ['CORDI_DIRECT_NETWORK'] = '1'
+        session(0, 1)
+    else:
+        port = os.open('/dev/hvc0', os.O_RDWR | os.O_NOCTTY | os.O_CLOEXEC)
+        tty.setraw(port, termios.TCSANOW)
+        wire.write_all(port, b'\n')
+        session(port)

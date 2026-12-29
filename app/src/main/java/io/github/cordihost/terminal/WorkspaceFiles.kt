@@ -352,8 +352,8 @@ internal class GuestFiles(
         var count = 0L
         val digest = MessageDigest.getInstance("SHA-256")
         val outstanding = ArrayDeque<Request>()
-        // Old QEMU disks share non-blocking virtconsole output with the
-        // terminal. Bound bursts there. Keep the modern end-to-end digest.
+        // Legacy guests share non-blocking console output with the terminal.
+        // Bound bursts there. Keep the modern end-to-end digest.
         val bulk = modern && (!smallConsoleReads || dedicatedReplies)
         val chunk = if (bulk) ConsoleCodec.BULK else ConsoleCodec.MAX_CHUNK - 4
         val window = if (bulk) 4 else if (modern) 2 else 1

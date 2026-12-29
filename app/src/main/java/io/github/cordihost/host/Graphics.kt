@@ -11,13 +11,12 @@ internal data class Graphics(
         .any { driver.contains(it, ignoreCase = true) }
 }
 
-// Only applies to demand-driven desktops. Retain a single outstanding
-// damage request. A static screen still waits for damage or a heartbeat.
-internal fun watchInterval(softwareVm: Boolean, graphics: Graphics): Long {
+// Applies to demand-driven desktops. Retain a single outstanding damage
+// request. A static screen still waits for damage or a heartbeat.
+internal fun watchInterval(graphics: Graphics): Long {
     val faster = graphics.active && !graphics.software && graphics.driver.isNotBlank()
     return when {
-        softwareVm && !faster -> 66L
-        softwareVm || !faster -> 33L
+        !faster -> 33L
         else -> 17L
     }
 }

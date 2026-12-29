@@ -18,7 +18,7 @@
 | 自托管 AVF | 不支持 | 需要可创建非保护自定义 VM，并能加载随 APK 提供的 Guest 内核 |
 | 受保护 AVF（实验） | protected VM 已验证 | `run-microdroid -p` 已完整启动。CordiHost Debian Guest 是否接受当前自定义内核仍需 host 实测 |
 | AVF gfxstream / 原生 Surface | 不支持 | 没有 GPU 虚拟化通道 |
-| 软件模拟 | 可用 | 使用应用内 QEMU 和随 APK 提供的 ARM64 Guest，不依赖该机的 AVF 能力 |
+| PRoot Debian | 可用 | 使用应用私有 rootfs 和应用 UID，不依赖该机的 AVF 能力 |
 | 本机兼容终端 | 可用 | 不依赖 AVF 或 Shizuku |
 
 这台设备上的 protected VM 已由 `run-microdroid -p` 真实验证。现在在环境设置的 AVF 模式中选择「受保护 AVF（实验）」会发起 CordiHost Guest 的 protected 启动并记录完整日志，自动模式仍优先非保护路径。

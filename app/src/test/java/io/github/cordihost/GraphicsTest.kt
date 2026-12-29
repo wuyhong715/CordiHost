@@ -11,13 +11,11 @@ class GraphicsTest {
         for (graphics in listOf(Graphics(), Graphics("Adreno"), Graphics(fallback = true),
             Graphics("ANGLE (Google, Vulkan 1.3 SwiftShader Device)", true),
             Graphics("Mesa llvmpipe", true), Graphics("softpipe", true), Graphics(active = true))) {
-            assertEquals(66L, watchInterval(true, graphics))
-            assertEquals(33L, watchInterval(false, graphics))
+            assertEquals(33L, watchInterval(graphics))
         }
         for (driver in listOf("Adreno (TM) 740", "Mali-G78", "ANGLE (Qualcomm, Vulkan)")) {
             val graphics = Graphics(driver, true)
-            assertEquals(33L, watchInterval(true, graphics))
-            assertEquals(17L, watchInterval(false, graphics))
+            assertEquals(17L, watchInterval(graphics))
         }
     }
 

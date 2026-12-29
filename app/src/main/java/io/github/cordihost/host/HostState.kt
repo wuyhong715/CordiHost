@@ -13,10 +13,6 @@ data class HostState(
     val online: Boolean = false,
     val publicNetwork: Boolean = false,
     val diskCapacity: Int? = null,
-    val softwareCapacity: Int? = null,
-    val softwareDiskGiB: Int = 16,
-    val softwareCpu: Int = RuntimePolicy.defaultSoftwareCpus(Runtime.getRuntime().availableProcessors()),
-    val softwareCpuLimit: Int = Runtime.getRuntime().availableProcessors().coerceIn(1, 4),
     val guestCapabilities: Set<String> = emptySet(),
     val previews: List<PreviewPort> = emptyList(),
     val previewError: String? = null,
@@ -36,7 +32,6 @@ data class HostState(
      * the user preference above. */
     val nativeDisplayActive: Boolean = false,
     val nativeDisplayFailed: Boolean = false,
-    val softwareVirtioGpu: Boolean = false,
     val desktopError: String? = null,
     val hasTermux: Boolean = false,
     val hasX11: Boolean = false,
@@ -45,16 +40,17 @@ data class HostState(
     val ableToForceStop: Boolean = false,
     val deleting: Boolean = false
 ) {
-    val software: Boolean get() = preference == Preference.SOFTWARE
-    val installedGiB: Int? get() = if (software) softwareCapacity else diskCapacity
-    val volumeGiB: Int get() = if (software) softwareDiskGiB else diskGiB
-    val processorCount: Int get() = if (software) softwareCpu.coerceIn(1, softwareCpuLimit) else cpuCount
+    val installedGiB: Int? get() = diskCapacity
+    val volumeGiB: Int get() = diskGiB
+    val processorCount: Int get() = cpuCount
     val disk: Boolean? get() = installedGiB?.let { it > 0 }
     val bridgeAvailable: Boolean get() = phase == Phase.ACTIVE && (backend == Backend.NATIVE || "agent-v1" in guestCapabilities)
     val previewAvailable: Boolean get() = activeGuest && "preview-v1" in guestCapabilities
     val busy: Boolean get() = phase != Phase.IDLE && phase != Phase.FAILED
     val selection: Backend? get() = RuntimePolicy.decide(preference, access, probe)
-    val activeGuest: Boolean get() = phase == Phase.ACTIVE && (backend?.isAvf == true || backend == Backend.SOFTWARE)
+    val activeGuest: Boolean get() = phase == Phase.ACTIVE &&
+        (backend?.isAvf == true || backend == Backend.PROOT)
+    val proot: Boolean get() = preference == Preference.PROOT || backend == Backend.PROOT
     val workstation: Boolean get() = activeGuest && "surface-v1" in guestCapabilities
     val virtioGpuAvailable: Boolean get() = activeGuest && "virtio-gpu-v1" in guestCapabilities
     val drmAvailable: Boolean get() = activeGuest && "drm-v1" in guestCapabilities

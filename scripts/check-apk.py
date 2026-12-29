@@ -27,10 +27,10 @@ def check_elf(binary, path, machine):
     assert found, path
 
 
-def check_qemu(load):
-    """Follow the packaged executable's DT_NEEDED after AGP transforms."""
+def check_private_elf(load, root):
+    """Follow a packaged executable's DT_NEEDED after AGP transforms."""
     system = {'libc.so', 'libm.so', 'libdl.so', 'liblog.so'}
-    pending = {'libcordiqemu.so'}
+    pending = {root}
     seen = set()
     with tempfile.TemporaryDirectory() as folder:
         elf = Path(folder) / 'current.so'
@@ -40,12 +40,11 @@ def check_qemu(load):
             elf.write_bytes(load(name))
             dynamic = subprocess.check_output(['readelf', '-Wd', elf], text=True)
             assert '(RUNPATH)' not in dynamic and '(RPATH)' not in dynamic, name
-            if name != 'libcordiqemu.so':
+            if name != root:
                 assert f'Library soname: [{name}]' in dynamic, name
             needed = set(re.findall(r'Shared library: \[([^\]]+)\]', dynamic))
             pending.update(needed - system - seen)
-    assert {'libfdt.so', 'libcordiglib.so', 'libpixman-1.so'} <= seen
-    print(f'Verified the Android ARM machine emulator and {len(seen) - 1} private libraries')
+    return seen
 
 
 with zipfile.ZipFile(sys.argv[1]) as apk:
@@ -59,18 +58,19 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
                 assert fixture not in bytecode, 'Test fixture in production DEX'
     for name in ['index.html', 'xterm.js', 'xterm.css', 'addon-fit.js', 'console.js',
                  'ca.pem', 'android-tools.json', 'licenses/git-copyright.txt',
-                 'licenses/qemu-GPL-2.0.txt', 'licenses/sources.txt']:
+                 'licenses/sources.txt']:
         assert 'assets/terminal/' + name in names, name
     for abi, machine in [('arm64-v8a', 183), ('x86_64', 62)]:
         for exe in ['libcordipty.so', 'libcordicli.so', 'libbusybox.so', 'libbbcore.so', 'libandroid-selinux.so',
                     'libpcre2-8.so', 'libcordigit.so', 'libcordigitremote.so', 'libcordirg.so',
-                    'libcordicurl.so', 'libcurl.so', 'libcordicrypto.so', 'libcordissl.so']:
+                    'libcordicurl.so', 'libcurl.so', 'libcordicrypto.so', 'libcordissl.so',
+                    'libcordiproot.so', 'libcorditalloc.so', 'libandroid-shmem.so']:
             assert f'lib/{abi}/{exe}' in names
         for path in names:
             if path.startswith(f'lib/{abi}/') and path.endswith('.so'):
                 check_elf(apk.read(path), path, machine)
-        check_qemu(lambda name: apk.read(f'lib/{abi}/{name}'))
-    for name in ['manifest.json', 'root.img.chz', 'kernel.chz', 'initrd.chz']:
+        check_private_elf(lambda name: apk.read(f'lib/{abi}/{name}'), 'libcordiproot.so')
+    for name in ['manifest.json', 'root.img.chz', 'kernel.chz', 'initrd.chz', 'proot-rootfs.chz']:
         path = 'assets/guest/' + name
         with apk.open(path) as embedded, Path('dist', path).open('rb') as original:
             assert hashlib.file_digest(embedded, 'sha256').digest() == hashlib.file_digest(original, 'sha256').digest()

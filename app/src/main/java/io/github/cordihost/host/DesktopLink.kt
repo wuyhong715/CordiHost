@@ -79,11 +79,10 @@ internal fun decodeWindows(source: String): List<DesktopWindow> {
 }
 
 internal const val DESKTOP_TEXT_LIMIT = 8192
-/** Avoid waking the emulated CPU at typing speed on a static desktop. */
-internal fun frameInterval(unchanged: Int, software: Boolean): Long = when {
+/** Avoid waking the guest at typing speed on a static desktop. */
+internal fun frameInterval(unchanged: Int): Long = when {
     unchanged >= 30 -> 320L
     unchanged >= 10 -> 145L
-    software -> 78L
     else -> 50L
 }
 internal val desktopApplications = setOf(
@@ -150,7 +149,7 @@ internal class DesktopLink(
         needsFull.set(true)
     }
 
-    fun interval(software: Boolean): Long = frameInterval(unchanged.get(), software)
+    fun interval(): Long = frameInterval(unchanged.get())
 
     /** The launcher and the window sheet can poll at the same time. Keep at
      * most one unanswered X11 query in the guest's input queue. */
@@ -163,9 +162,9 @@ internal class DesktopLink(
 
     /** Wait for damage or a bounded heartbeat. Never poll a busy decoder.
      * A missed frame is recovered as a full image after the watchdog. */
-    suspend fun awaitNext(software: Boolean) {
+    suspend fun awaitNext() {
         if (!watching) {
-            delay(interval(software))
+            delay(interval())
             return
         }
         val issued = frameAt
@@ -173,7 +172,7 @@ internal class DesktopLink(
             val remaining = deadline - SystemClock.elapsedRealtime()
             if (remaining <= 0 || withTimeoutOrNull(remaining) { completed.receive() } == null) break
         }
-        val minimum = watchInterval(software, performance.graphics.value)
+        val minimum = watchInterval(performance.graphics.value)
         delay((issued + minimum - SystemClock.elapsedRealtime()).coerceAtLeast(1))
     }
 

@@ -234,24 +234,28 @@ internal class TerminalTabs {
 
     // History identity is also the view's input token. Late IME, paste and
     // resize events from a released WebView cannot address a different shell.
-    @Synchronized fun keys(history: TerminalHistory, bytes: ByteArray) {
-        val run = owner ?: return
+    @Synchronized fun keys(history: TerminalHistory, bytes: ByteArray): Boolean {
+        val run = owner ?: return false
         val current = state.value
-        val id = current.selectedId ?: return
-        val tab = run.tabs[id] ?: return
-        if (run.stopped || tab.history !== history || current.closing == id || current.opening) return
+        val id = current.selectedId ?: return false
+        val tab = run.tabs[id] ?: return false
+        if (run.stopped || tab.history !== history || current.closing == id || current.opening) return false
         if (!tab.channel.guest || id == 1) {
-            if (!tab.channel.keys(bytes)) warn(id)
-            return
+            if (!tab.channel.keys(bytes)) {
+                warn(id)
+                return false
+            }
+            return true
         }
         val limit = ConsoleCodec.MAX_CHUNK - 4
         for (offset in bytes.indices step limit) {
             val part = bytes.copyOfRange(offset, minOf(offset + limit, bytes.size))
             if (!tab.channel.send(tagged("TABIN", id, part))) {
                 warn(id)
-                break
+                return false
             }
         }
+        return true
     }
 
     @Synchronized fun resize(history: TerminalHistory, columns: Int, rows: Int) {

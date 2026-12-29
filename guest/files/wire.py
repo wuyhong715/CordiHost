@@ -65,8 +65,9 @@ def write_all(fd, data, deadline=None):
 
 
 class Console:
-    def __init__(self, serial, frames=None, replies=None):
+    def __init__(self, serial, frames=None, replies=None, output=None):
         self.serial = serial
+        self.output = serial if output is None else output
         self.frames = frames
         self.replies = replies
         self.binary = self.dedicated = self.file_port = False
@@ -87,7 +88,7 @@ class Console:
         selected = b'v2 display' if self.dedicated else b'v2'
         if self.file_port:
             selected += b' files'
-        write_all(self.serial, b'CH1 WIREOK ' + base64.b64encode(selected) + b'\n')
+        write_all(self.output, b'CH1 WIREOK ' + base64.b64encode(selected) + b'\n')
 
     def _release(self, port):
         fd = getattr(self, port)
@@ -141,10 +142,10 @@ class Console:
                     payload = payload[:4] + '文件通道已断开，请重试'.encode()
         with self.lock:
             if self.binary and kind in RAW_OUTPUT:
-                write_all(self.serial, header(kind, len(payload)))
-                write_all(self.serial, payload)
+                write_all(self.output, header(kind, len(payload)))
+                write_all(self.output, payload)
             else:
-                write_all(self.serial, b'CH1 ' + kind + b' ' + base64.b64encode(payload) + b'\n')
+                write_all(self.output, b'CH1 ' + kind + b' ' + base64.b64encode(payload) + b'\n')
 
     def receive(self, chunk):
         """Parse arbitrary read boundaries without rescanning partial bodies."""

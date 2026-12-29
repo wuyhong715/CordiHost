@@ -118,7 +118,7 @@ internal fun CordiHost(host: HostController, share: IncomingShare? = null, consu
                     "请先保存正在编辑的文件。系统会请求 Debian 关机，并保留虚拟磁盘。"
                     else "前台任务会结束，主目录中的文件会保留。"
                 Confirmation.FORCE -> "强制停止虚拟机？" to "未写入磁盘的内容可能丢失，文件系统也可能损坏。"
-                Confirmation.WIPE -> (if (state.software) "删除软件模拟磁盘？" else "删除 AVF 磁盘？") to
+                Confirmation.WIPE -> "删除 AVF 磁盘？" to
                     "此操作会永久删除该磁盘中的所有文件和已安装的软件，其他环境不受影响。下次启动将创建全新系统。"
                 Confirmation.ROOT -> "使用当前的 Shizuku 服务？" to
                     "检测到 Shizuku 以 Root 身份运行。授权后，CordiHost 将用该身份检查 AVF、管理镜像和控制虚拟机。本机终端仍使用应用身份。"
@@ -169,22 +169,18 @@ private fun Home(
             }
             RuntimeCard(state, { launch(it, null) }, stop)
             Choice(
-                listOf(Preference.AUTO, Preference.AVF, Preference.SOFTWARE, Preference.NATIVE),
+                listOf(Preference.AUTO, Preference.AVF, Preference.PROOT, Preference.NATIVE),
                 if (state.preference == Preference.PROTECTED) Preference.AVF else state.preference, {
                     when (it) {
                         Preference.AUTO -> "自动"
                         Preference.AVF -> "仅 AVF"
-                        Preference.SOFTWARE -> "软件模拟"
+                        Preference.PROOT -> "PRoot Debian"
                         Preference.NATIVE -> "本机"
                         else -> "仅 AVF"
                     }
                 }, host::preference, enabled = !state.busy && !state.deleting
             )
-            if (state.software) {
-                CompactStatus("Debian 桌面", "软件模拟 · ${state.processorCount} 核 · ${state.volumeGiB} GiB", Glyph.Desktop)
-            } else {
-                Prerequisites(state, host, allowRoot)
-            }
+            Prerequisites(state, host, allowRoot)
             if (state.error != null || state.fallback != null) {
                 Text(state.error ?: "AVF 启动失败，已使用本机终端。\n${state.fallback}",
                     color = if (state.error != null) Alert else Warm, fontSize = 14.sp, lineHeight = 20.sp)
@@ -247,7 +243,7 @@ private fun Brand() {
 @Composable
 private fun RuntimeCard(state: HostState, launch: (Boolean) -> Unit, stop: () -> Unit) {
     val backend = if (state.busy) state.backend else state.selection
-    val guest = backend?.isAvf == true || backend == Backend.SOFTWARE ||
+    val guest = backend?.isAvf == true || backend == Backend.PROOT ||
         backend == null && state.preference in setOf(Preference.AVF, Preference.PROTECTED)
     val active = state.phase == Phase.ACTIVE
     val callToAction = when {
@@ -280,7 +276,7 @@ private fun RuntimeCard(state: HostState, launch: (Boolean) -> Unit, stop: () ->
             color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(5.dp))
         Text(when {
-            state.software -> "软件模拟 · ARM64"
+            backend == Backend.PROOT -> "PRoot Debian · ARM64"
             backend == Backend.PROTECTED -> "受保护 AVF · ARM64"
             guest -> "自托管 AVF · ARM64"
             backend == null -> "自动选择环境"
@@ -320,7 +316,7 @@ private fun RuntimeCard(state: HostState, launch: (Boolean) -> Unit, stop: () ->
         if (guest && state.busy && !active && state.phase != Phase.STOPPING) {
             Text(if (state.installPercent != null)
                 "首次启动需要解压和校验系统，下次将直接使用这块磁盘。"
-                else if (state.software) "正在用手机处理器模拟 ARM64，启动可能需要几分钟。" else "正在等待 Linux 控制台就绪。",
+                else if (backend == Backend.PROOT) "正在准备 PRoot Debian 用户空间。" else "正在等待 Linux 控制台就绪。",
                 Modifier.padding(top = 11.dp), color = Muted, fontSize = 13.sp, lineHeight = 20.sp)
         }
         if (guest && backend != null && (active || !state.busy)) {
@@ -369,7 +365,7 @@ private fun Prerequisites(state: HostState, host: HostController, allowRoot: () 
         else -> vm == Capability.CUSTOM_CANDIDATE && state.probe.nonProtectedVm
     }
     val instruction = when {
-        vm == Capability.OLD_ANDROID || vm == Capability.WRONG_ABI -> "自托管 AVF 需要 Android 15 及以上的 ARM64 设备。本机可使用软件模拟桌面或兼容终端。"
+        vm == Capability.OLD_ANDROID || vm == Capability.WRONG_ABI -> "自托管 AVF 需要 Android 15 及以上的 ARM64 设备。无法使用 AVF 时可选择 PRoot Debian 或兼容终端。"
         install -> "安装并启动 Shizuku 后，返回这里授权，即可检测自定义虚拟机支持情况。"
         access == Access.OFFLINE -> "请先在 Shizuku 中启动服务，然后返回这里。"
         access == Access.DENIED -> "可重新申请授权。若未弹出提示，请在 Shizuku 的应用管理中允许 CordiHost。"
@@ -378,7 +374,7 @@ private fun Prerequisites(state: HostState, host: HostController, allowRoot: () 
         access == Access.GRANTED && state.preference == Preference.PROTECTED && canRun && !state.activeGuest ->
             "已检测到受保护虚拟化能力。将尝试以 protected 配置启动当前 Guest，内核签名或设备策略不匹配时会在诊断日志中保留完整失败原因。"
         access == Access.GRANTED && canRun && !state.activeGuest -> "已检测到非保护虚拟化能力。首次启动会校验镜像并创建磁盘，建议预留 3 GiB 以上。"
-        access == Access.GRANTED && !canRun && vm != Capability.CHECKING -> "系统未通过 AVF 检测。可使用本机终端，详细信息见诊断。"
+        access == Access.GRANTED && !canRun && vm != Capability.CHECKING -> "系统未通过 AVF 检测。可使用 PRoot Debian 或本机终端，详细信息见诊断。"
         else -> null
     }
     Section("自托管 AVF") {
@@ -455,11 +451,14 @@ private fun Details(
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             VmResources(state, host::memory, host::diskSize, host::cpu, host::networkMode, wipe, host::networkUsage,
-                host::preference,
-                host::softwareVirtioGpu, host::avfGfxstream)
+                host::preference, host::avfGfxstream)
             Section("桌面图形") {
-                GraphicsControls(host, state)
-                if (state.activeGuest) PerformancePanel(host)
+                if (state.preference == Preference.PROOT) {
+                    Hint("PRoot 使用 Android 合成的兼容桌面，不提供 GPU 直通或 gfxstream 设置。")
+                } else {
+                    GraphicsControls(host, state)
+                    if (state.activeGuest) PerformancePanel(host)
+                }
             }
             PreviewSection(state, host::addPreview, host::removePreview, openWeb = openWeb)
             Prerequisites(state, host, allowRoot)

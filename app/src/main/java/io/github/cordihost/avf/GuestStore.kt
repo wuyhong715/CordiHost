@@ -11,7 +11,7 @@ import java.util.zip.GZIPInputStream
 
 /**
  * Two separate stores. The AVF service owns the shell-accessible directory.
- * The software VM runs under the app UID and owns a private, non-backup disk.
+ * AVF instances run under the virtualization service and own a private disk.
  */
 internal class GuestStore(
     private val context: Context,

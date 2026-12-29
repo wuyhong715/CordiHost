@@ -12,22 +12,26 @@ import androidx.core.content.edit
 import io.github.cordihost.agent.AgentBridge
 import io.github.cordihost.agent.AgentEndpoint
 import io.github.cordihost.agent.FolderGrant
+import io.github.cordihost.agent.LinuxMcpProtocol
+import io.github.cordihost.agent.McpHttpServer
 import io.github.cordihost.avf.IVirtualMachineHost
 import io.github.cordihost.avf.GuestStore
 import io.github.cordihost.avf.ShizukuAccess
 import io.github.cordihost.avf.VmAccess
 import io.github.cordihost.terminal.ConsoleCodec
+import io.github.cordihost.terminal.DirectPreview
 import io.github.cordihost.terminal.GuestSession
 import io.github.cordihost.terminal.GuestNetwork
 import io.github.cordihost.terminal.LocalSession
+import io.github.cordihost.terminal.ProotSession
 import io.github.cordihost.terminal.Packet
 import io.github.cordihost.terminal.Session
 import io.github.cordihost.terminal.SharedFile
-import io.github.cordihost.terminal.SoftwareSession
 import io.github.cordihost.terminal.TerminalHistory
 import io.github.cordihost.terminal.TerminalTabs
 import io.github.cordihost.terminal.WireMode
 import io.github.cordihost.terminal.WorkspaceFiles
+import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -60,21 +64,23 @@ class HostController(
         prefs.contains("diskId"), prefs.getBoolean("https", false))
     private val instance = prefs.getString("diskId", null) ?: UUID.randomUUID().toString().replace("-", "")
         .also { prefs.edit { putString("diskId", it) } }
+    private val legacySoftwareMode = prefs.getString("mode", null) == "SOFTWARE"
+    private val legacySoftwareConfig = legacySoftwareMode || prefs.contains("softwareDisk") ||
+        prefs.contains("softwareCpu") || prefs.contains("softwareVirtioGpu")
+    private val legacySoftwareDisk = File(context.noBackupFilesDir,
+        "cordihost-${context.applicationInfo.uid}-$instance").exists()
     private val current = MutableStateFlow(
         HostState(
             networkMode = initialNetwork,
             preferGles = prefs.getBoolean("preferGles", true),
             avfGfxstream = prefs.getBoolean("avfGfxstream", false),
-            softwareVirtioGpu = prefs.getBoolean("softwareVirtioGpu", false),
             deviceMemoryMiB = ActivityManager.MemoryInfo().also {
                 context.getSystemService(ActivityManager::class.java).getMemoryInfo(it)
             }.totalMem.div(1024 * 1024).toInt(),
             cpuCount = configuredCpus(1),
-            softwareCpu = prefs.getInt("softwareCpu",
-                RuntimePolicy.defaultSoftwareCpus(Runtime.getRuntime().availableProcessors())).coerceIn(1, 4),
-            softwareDiskGiB = prefs.getInt("softwareDisk", 16).takeIf { it in RuntimePolicy.diskChoices } ?: 16,
             diskGiB = prefs.getInt("diskGiB", 16).takeIf { it in RuntimePolicy.diskChoices } ?: 16,
-            preference = Preference.entries.firstOrNull { it.name == prefs.getString("mode", "") } ?: Preference.AUTO,
+            preference = if (legacySoftwareMode) Preference.PROOT
+                else Preference.entries.firstOrNull { it.name == prefs.getString("mode", "") } ?: Preference.AUTO,
             memory = prefs.getInt("memory", 1536).takeIf { it in RuntimePolicy.memoryChoices } ?: 1536
         )
     )
@@ -94,6 +100,8 @@ class HostController(
     internal val performance get() = display.performance
     internal val windows = display.windows
     @Volatile private var network: GuestNetwork? = null
+    /** Loopback forwarding used by PRoot and other direct-network guests. */
+    @Volatile private var directPreview: DirectPreview? = null
     private var serviceStarting: CompletableDeferred<Unit>? = null
     internal val activeFiles: WorkspaceFiles?
         get() = if (current.value.phase == Phase.ACTIVE) session?.files else null
@@ -107,6 +115,7 @@ class HostController(
                 ?: bindPreview(PreviewPort(if (guest >= 1024) guest else 8000 + guest, guest))
         }
     }
+    internal val mcpServer = McpHttpServer(context)
     private var timeout: Job? = null
     private var permissionTimer: Job? = null
     @Volatile private var reason: String? = null
@@ -114,6 +123,18 @@ class HostController(
     private val access = accessFactory(context, ::permissionChanged, ::connectionLost)
 
     init {
+        if (legacySoftwareConfig || legacySoftwareDisk) {
+            // Software TCG disks are intentionally discarded on upgrade. They
+            // cannot be mounted by PRoot and may occupy several GiB.
+            runCatching { GuestStore(context, instance, context.noBackupFilesDir).delete() }
+            prefs.edit {
+                if (legacySoftwareMode) putString("mode", Preference.PROOT.name)
+                remove("softwareDisk")
+                remove("softwareCpu")
+                remove("softwareVirtioGpu")
+            }
+            log.event(null, "migration", "removed legacy software disk", mapOf("instance" to instance))
+        }
         log.event(null, "controller", "created", mapOf(
             "model" to "${Build.MANUFACTURER} ${Build.MODEL}",
             "androidApi" to Build.VERSION.SDK_INT,
@@ -122,19 +143,6 @@ class HostController(
         ))
         if (!prefs.contains("network")) prefs.edit { putString("network", initialNetwork.name) }
         access.listen()
-        refreshSoftwareVolume()
-    }
-
-    private fun refreshSoftwareVolume() {
-        val run = current.value.runId
-        scope.launch(Dispatchers.IO) {
-            val capacity = runCatching { GuestStore(context, instance, context.noBackupFilesDir).diskCapacity() }
-                .getOrNull() ?: return@launch
-            current.update {
-                if (it.runId != run || it.deleting || it.busy) it
-                else it.copy(softwareCapacity = capacity, softwareDiskGiB = maxOf(capacity, it.softwareDiskGiB))
-            }
-        }
     }
 
     fun visible(visible: Boolean) {
@@ -303,22 +311,11 @@ class HostController(
     fun diskSize(gib: Int) {
         val state = current.value
         if (state.busy || state.deleting || gib !in RuntimePolicy.diskChoices || gib < (state.installedGiB ?: 0)) return
-        if (state.software) {
-            prefs.edit { putInt("softwareDisk", gib) }
-            current.update { it.copy(softwareDiskGiB = gib) }
-            return
-        }
         prefs.edit { putInt("diskGiB", gib) }
         current.update { it.copy(diskGiB = gib) }
     }
 
     fun cpu(count: Int) {
-        if (current.value.software) {
-            if (current.value.busy || count !in 1..current.value.softwareCpuLimit) return
-            prefs.edit { putInt("softwareCpu", count) }
-            current.update { it.copy(softwareCpu = count) }
-            return
-        }
         if (current.value.busy || count !in RuntimePolicy.MATCH_HOST..current.value.fixedCpuLimit) return
         prefs.edit { putInt("cpuCount", count) }
         current.update { it.copy(cpuCount = count) }
@@ -328,6 +325,38 @@ class HostController(
         if (enabled && !current.value.bridgeAvailable) return
         current.update { it.copy(bridgeEnabled = enabled) }
         if (!enabled) agent.cancel()
+    }
+
+    /** Start the loopback MCP endpoints for the current Linux session. The
+     * Android endpoint keeps the existing consent and directory policy. */
+    internal fun enableExternalMcp(enabled: Boolean) {
+        if (!enabled) {
+            mcpServer.stop()
+            log.event(current.value.runId, "mcp", "external server stopped")
+            return
+        }
+        val live = current.value
+        if (!live.activeGuest || live.runId == 0L) return
+        val linux = LinuxMcpProtocol({ current.value }, { data ->
+            if (current.value.phase != Phase.ACTIVE) false
+            else terminals.keys(terminal, data)
+        }, { columns, rows ->
+            if (current.value.phase != Phase.ACTIVE) false
+            else {
+                terminals.resize(terminal, columns, rows)
+                true
+            }
+        }, { terminal })
+        mcpServer.start(
+            android = { bytes -> agent.protocol(live.runId).handle(byteArrayOf('J'.code.toByte()) + bytes) },
+            linux = linux::handle
+        )
+        log.event(live.runId, "mcp", "external server started", mapOf("port" to mcpServer.state.value.port))
+    }
+
+    internal fun rotateExternalMcp(path: String) {
+        mcpServer.rotate(path)
+        log.event(current.value.runId, "mcp", "token rotated", mapOf("endpoint" to path))
     }
 
     fun addFolder(uri: Uri, flags: Int, writable: Boolean) {
@@ -341,19 +370,29 @@ class HostController(
     }
 
     private suspend fun bindPreview(rule: PreviewPort): PreviewPort {
-        val relay = checkNotNull(network) { "来宾网络已断开" }
         check(current.value.previewAvailable) { "此会话不支持预览" }
         check(current.value.previews.none { it.phone == rule.phone }) { "手机端口已映射" }
+        val direct = current.value.backend == Backend.PROOT ||
+            "direct-network-v1" in current.value.guestCapabilities
+        log.event(current.value.runId, "preview", "bind requested", mapOf(
+            "phone" to rule.phone, "guest" to rule.guest, "direct" to direct
+        ))
+        val directRelay = if (direct) checkNotNull(directPreview) { "直连预览未就绪" } else null
+        val networkRelay = if (!direct) checkNotNull(network) { "来宾网络已断开" } else null
         try {
-            relay.preview(rule)
+            if (direct) directRelay!!.preview(rule) else networkRelay!!.preview(rule)
         } catch (e: java.io.IOException) {
             error("无法监听手机端口，可能已被占用")
         }
-        if (relay !== network || !current.value.previewAvailable) {
-            relay.stopPreview(rule.phone)
+        if ((direct && directRelay !== directPreview) || (!direct && networkRelay !== network) ||
+            !current.value.previewAvailable) {
+            if (direct) directRelay?.stopPreview(rule.phone) else networkRelay?.stopPreview(rule.phone)
             error("会话已结束")
         }
         current.update { it.copy(previews = it.previews + rule, previewError = null) }
+        log.event(current.value.runId, "preview", "bound", mapOf(
+            "phone" to rule.phone, "guest" to rule.guest, "direct" to direct
+        ))
         return rule
     }
 
@@ -372,24 +411,21 @@ class HostController(
 
     fun removePreview(phone: Int) {
         network?.stopPreview(phone)
+        directPreview?.stopPreview(phone)
+        log.event(current.value.runId, "preview", "removed", mapOf("phone" to phone))
         current.update { it.copy(previews = it.previews.filterNot { rule -> rule.phone == phone }, previewError = null) }
     }
 
     fun deleteDisk() {
         val state = current.value
         if (state.busy || state.deleting || state.disk != true ||
-            (!state.software && state.probe.capability == Capability.CHECKING)) return
+            state.probe.capability == Capability.CHECKING) return
         current.update { it.copy(deleting = true) }
         scope.launch {
             try {
-                if (state.software) {
-                    withContext(Dispatchers.IO) { GuestStore(context, instance, context.noBackupFilesDir).delete() }
-                    current.update { it.copy(softwareCapacity = 0, error = null) }
-                } else {
-                    val host = access.service()
-                    withContext(Dispatchers.IO) { host.deleteDisk(instance) }
-                    current.update { it.copy(diskCapacity = 0, error = null) }
-                }
+                val host = access.service()
+                withContext(Dispatchers.IO) { host.deleteDisk(instance) }
+                current.update { it.copy(diskCapacity = 0, error = null) }
             } catch (e: Exception) {
                 current.update { it.copy(error = "删除失败 · ${e.describe()}") }
             } finally {
@@ -495,7 +531,6 @@ class HostController(
                         error = message, started = 0, online = false, ableToForceStop = false, installPercent = null)
                 }
                 display.reset()
-                if (target == Backend.SOFTWARE) refreshSoftwareVolume()
                 if (target.isAvf) probedAt = null
                 if (probedAt == null && current.value.access == Access.GRANTED && foreground) probe()
                 else if (target.isAvf) releaseIfIdle()
@@ -530,8 +565,9 @@ class HostController(
                     service = host
                     withContext(Dispatchers.IO) { GuestSession(context, host, instance, current.value) }
                 }
-                Backend.SOFTWARE -> SoftwareSession(context, instance, current.value,
-                    current.value.softwareVirtioGpu)
+                Backend.PROOT -> ProotSession(context, current.value) { text ->
+                    log.event(current.value.runId, "proot", text)
+                }
                 Backend.NATIVE -> withContext(Dispatchers.IO) {
                     endpoint.listen()
                     LocalSession(context, endpoint.socketName)
@@ -547,8 +583,7 @@ class HostController(
             }
             timeout = scope.launch {
                 delay(when (backend) {
-                    Backend.SOFTWARE -> 600000L
-                    Backend.AVF, Backend.PROTECTED -> 300000L
+                    Backend.AVF, Backend.PROTECTED, Backend.PROOT -> 300000L
                     Backend.NATIVE -> 12000L
                 })
                 if (current.value.phase in listOf(Phase.PREPARING, Phase.BOOTING)) {
@@ -573,11 +608,18 @@ class HostController(
                         meter.ready()
                         if (target.guest) {
                             val modern = "public-v1" in current.value.guestCapabilities
-                            val mode = current.value.networkMode
-                            network = GuestNetwork(mode, modern, parent, target::enqueue, target::send)
-                            if (mode != NetworkMode.OFFLINE) {
-                                val option = if (modern && mode == NetworkMode.INTERNET) "public" else "1"
-                                target.send(ConsoleCodec.guest("NETWORK", option.toByteArray()))
+                            val direct = backend == Backend.PROOT ||
+                                "direct-network-v1" in current.value.guestCapabilities
+                            if (direct) {
+                                if (directPreview == null) directPreview = DirectPreview(parent)
+                                current.update { it.copy(online = true, publicNetwork = true) }
+                            } else {
+                                val mode = current.value.networkMode
+                                network = GuestNetwork(mode, modern, parent, target::enqueue, target::send)
+                                if (mode != NetworkMode.OFFLINE) {
+                                    val option = if (modern && mode == NetworkMode.INTERNET) "public" else "1"
+                                    target.send(ConsoleCodec.guest("NETWORK", option.toByteArray()))
+                                }
                             }
                         }
                         terminals.ready("tabs-v1" in current.value.guestCapabilities)
@@ -585,7 +627,6 @@ class HostController(
                             if (it.phase == Phase.STOPPING) it else it.copy(
                                 phase = Phase.ACTIVE, started = SystemClock.elapsedRealtime(), progress = "", installPercent = null,
                                 diskCapacity = if (backend.isAvf) it.diskGiB else it.diskCapacity,
-                                softwareCapacity = if (backend == Backend.SOFTWARE) it.softwareDiskGiB else it.softwareCapacity,
                                 localShell = if (target.guest) it.localShell else packet.text()
                             )
                         }
@@ -613,9 +654,8 @@ class HostController(
                         meter.booting()
                         if (it.phase == Phase.STOPPING) it else it.copy(
                             phase = Phase.BOOTING, installPercent = null,
-                            progress = if (it.software) "正在启动 Debian" else "等待 Debian 启动",
-                            diskCapacity = if (it.software) it.diskCapacity else it.diskGiB,
-                            softwareCapacity = if (it.software) it.softwareDiskGiB else it.softwareCapacity
+                            progress = "等待 Debian 启动",
+                            diskCapacity = if (backend.isAvf) it.diskGiB else it.diskCapacity,
                         )
                     }
                     "OUT", "TABOK", "TABOUT", "TABEND", "TABFAIL", "TABWARN" ->
@@ -669,12 +709,15 @@ class HostController(
             reason ?: e.describe()
         } finally {
             timeout?.cancel()
+            mcpServer.stop()
             frames.close()
             decoder.cancelAndJoin()
             agent.cancel()
             endpoint.close()
             network?.close()
             network = null
+            directPreview?.close()
+            directPreview = null
             current.update {
                 it.copy(bridgeEnabled = false, publicNetwork = false, guestCapabilities = emptySet(),
                     nativeDisplayActive = false, nativeDisplayFailed = false,
@@ -713,12 +756,6 @@ class HostController(
         current.update { it.copy(preferGles = enabled) }
     }
 
-    internal fun softwareVirtioGpu(enabled: Boolean) {
-        if (current.value.busy || current.value.deleting) return
-        prefs.edit { putBoolean("softwareVirtioGpu", enabled) }
-        current.update { it.copy(softwareVirtioGpu = enabled) }
-    }
-
     internal fun avfGfxstream(enabled: Boolean) {
         if (current.value.busy || current.value.deleting) return
         prefs.edit { putBoolean("avfGfxstream", enabled) }
@@ -731,7 +768,7 @@ class HostController(
             state.workstation && "watch-v1" in state.guestCapabilities)
     }
 
-    internal suspend fun awaitNextFrame() = display.awaitNext(current.value.software)
+    internal suspend fun awaitNextFrame() = display.awaitNext()
     internal fun desktopHidden() = display.hidden()
 
     /** Attach the active AVF display service to the Android desktop surface.
@@ -831,8 +868,11 @@ class HostController(
         if (!state.busy || state.phase == Phase.STOPPING) return
         log.event(state.runId, "session", "stop requested", mapOf("backend" to state.backend?.name))
         userStopped = true
+        mcpServer.stop()
         enableBridge(false)
         network?.close()
+        directPreview?.close()
+        directPreview = null
         exchange.reset()
         current.update { it.copy(phase = Phase.STOPPING, progress = "正在停止", installPercent = null) }
         timeout?.cancel()
@@ -861,6 +901,9 @@ class HostController(
     }
 
     private fun closeSession() {
+        mcpServer.stop()
+        directPreview?.close()
+        directPreview = null
         val target = session ?: return
         val remote = if (current.value.backend?.isAvf == true) service else null
         scope.launch(Dispatchers.IO) {

@@ -43,26 +43,22 @@ private val apps = listOf(
     App("apps", "全部应用", Glyph.Apps, lilac, "appfinder")
 )
 
-/** A cold GTK launch under software emulation can take a long time. Report
- * the request until the window is active. Never launch a second copy on timeout. */
+/** Report a desktop launch until the window is active. Never launch a second
+ * copy on timeout. */
 @Composable
 internal fun LaunchIndicator(id: String, host: HostController, modifier: Modifier, done: () -> Unit) {
     val app = apps.firstOrNull { it.id == id }
     if (app == null && id != "desktop") return
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val software = host.state.value.software
-    var slow by remember(id) { mutableStateOf(false) }
     var timeout by remember(id) { mutableStateOf(false) }
     LaunchedEffect(lifecycle, id) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            repeat(if (software) 100 else 90) {
+            repeat(90) {
                 host.requestWindows()
                 delay(when {
                     it < 6 -> 650L
-                    software && it >= 14 -> 3500L
                     else -> 1800L
                 })
-                if (it >= 10 && software) slow = true
                 if (host.windows.value.any { window ->
                         app == null || (window.active && window.program.contains(app.program, ignoreCase = true))
                     }) {
@@ -87,9 +83,6 @@ internal fun LaunchIndicator(id: String, host: HostController, modifier: Modifie
         }
         Column {
             Text(message, color = if (timeout) Warm else TextMain, fontSize = 14.sp)
-            if (!timeout && slow) {
-                Text("软件模拟启动较慢，轻点可隐藏提示", color = Muted, fontSize = 12.sp)
-            }
         }
     }
 }
