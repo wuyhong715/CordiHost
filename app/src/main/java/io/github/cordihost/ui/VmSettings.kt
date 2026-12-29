@@ -53,7 +53,7 @@ internal fun VmResources(
         if (state.preference == Preference.PROOT) {
             Text("PRoot 使用完整 Debian 用户空间，不创建 AVF 虚拟磁盘。", color = TextMain,
                 fontWeight = FontWeight.Medium)
-            Hint("首次启动会把 APK 内的 Debian rootfs 解压到应用私有空间。PRoot 没有 GPU 直通和硬件虚拟化，网络直接继承 Android 应用网络。")
+            Hint("首次启动会从 GitHub Release 下载并校验 Debian 运行时，再解压到应用私有空间。PRoot 没有 GPU 直通和硬件虚拟化，网络直接继承 Android 应用网络。")
             available?.let { free ->
                 Text("手机可用空间 · " + Formatter.formatShortFileSize(context, free),
                     color = Muted, fontSize = 14.sp)

@@ -2,6 +2,7 @@ package io.github.cordihost.terminal
 
 import android.content.Context
 import android.net.ConnectivityManager
+import io.github.cordihost.avf.GuestAssetStore
 import io.github.cordihost.host.HostState
 import java.io.File
 import java.io.IOException
@@ -113,12 +114,13 @@ internal class ProotRootfs(
     private val context: Context,
     private val progress: (String) -> Unit = {}
 ) {
+    private val assets = GuestAssetStore(context)
     private val store = File(context.noBackupFilesDir, "proot-rootfs")
     private val marker = File(store, ".cordi-rootfs-v1")
 
     @Synchronized fun ensure(): File {
         val version = runCatching {
-            context.assets.open("guest/manifest.json").bufferedReader().use { reader ->
+            assets.open("manifest.json").bufferedReader().use { reader ->
                 JSONObject(reader.readText()).getJSONObject("files")
                     .getJSONObject("proot-rootfs.tar").getString("sha256")
             }
@@ -136,7 +138,7 @@ internal class ProotRootfs(
         val process = ProcessBuilder(tar.path, "tar", "-xzf", "-", "-C", temporary.path)
             .redirectErrorStream(true).start()
         try {
-            context.assets.open("guest/proot-rootfs.chz").use { input ->
+            assets.open("proot-rootfs.chz").use { input ->
                 process.outputStream.use { output ->
                     val buffer = ByteArray(1024 * 1024)
                     var total = 0L

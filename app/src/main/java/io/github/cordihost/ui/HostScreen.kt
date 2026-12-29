@@ -33,6 +33,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.cordihost.BuildConfig
 import io.github.cordihost.host.*
 
 private enum class Page { HOME, DETAILS, TERMINAL, DESKTOP, AGENT, WEB_UI }
@@ -497,7 +498,7 @@ private fun Details(
                     Text("导出完整诊断日志")
                 }
             }
-            Text("CordiHost  0.7.1", fontSize = 13.sp, color = Muted, modifier = Modifier.padding(bottom = 24.dp))
+            Text("CordiHost  ${BuildConfig.VERSION_NAME}", fontSize = 13.sp, color = Muted, modifier = Modifier.padding(bottom = 24.dp))
         }
     }
 }

@@ -18,6 +18,7 @@ internal class GuestStore(
     instance: String,
     parent: File = File("/data/local/tmp")
 ) {
+    private val assets = GuestAssetStore(context)
     private val root = File(parent, GuestImage.folder(context.applicationInfo.uid, instance))
     private val generated = GuestImage.names + listOf("vm.json", "install.part", "boot.version", "vm.log")
 
@@ -68,7 +69,7 @@ internal class GuestStore(
         val requested = RuntimePolicy.diskBytes(diskGiB)
         if (!root.exists()) Os.mkdir(root.path, 448) // 0700
         validateDirectory()
-        val manifest = context.assets.open("guest/manifest.json").bufferedReader().use { it.readText() }
+        val manifest = assets.open("manifest.json").bufferedReader().use { it.readText() }
         val image = GuestImage.parse(manifest)
         val disk = existing("root.img")
         val current = diskCapacity()
@@ -93,7 +94,7 @@ internal class GuestStore(
                     replace("boot.version") { it.write(image.kernelVersion.toByteArray()) }
                 }
                 replace(entry.name) { output ->
-                    context.assets.open("guest/${entry.name}.chz").use { source ->
+                    assets.open("${entry.name}.chz").use { source ->
                         val reader = entry.gzipMembers?.let { MemberInputStream(source, entry.packedSize, it) }
                             ?: GZIPInputStream(source, 128 * 1024)
                         reader.use { input ->

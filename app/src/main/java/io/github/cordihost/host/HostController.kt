@@ -16,6 +16,7 @@ import io.github.cordihost.agent.LinuxMcpProtocol
 import io.github.cordihost.agent.McpHttpServer
 import io.github.cordihost.avf.IVirtualMachineHost
 import io.github.cordihost.avf.GuestStore
+import io.github.cordihost.avf.GuestAssetStore
 import io.github.cordihost.avf.ShizukuAccess
 import io.github.cordihost.avf.VmAccess
 import io.github.cordihost.terminal.ConsoleCodec
@@ -241,7 +242,7 @@ class HostController(
         ))
         probeJob = scope.launch {
             try {
-                val found = withContext(Dispatchers.IO) { context.assets.list("guest")?.contains("manifest.json") == true }
+                val found = withContext(Dispatchers.IO) { GuestAssetStore(context).hasManifest() }
                 if (!found) {
                     log.event(current.value.runId, "probe", "guest manifest missing")
                     current.update { it.copy(probe = Probe(Capability.NO_IMAGE)) }
@@ -554,6 +555,15 @@ class HostController(
         var shutdown = false
         var failure: String? = null
         return try {
+            if (backend.isAvf || backend == Backend.PROOT) {
+                withContext(Dispatchers.IO) {
+                    GuestAssetStore(context).ensure(
+                        if (backend == Backend.PROOT) GuestAssetStore.Need.PROOT else GuestAssetStore.Need.AVF
+                    ) { text ->
+                        current.update { it.copy(progress = text, installPercent = null) }
+                    }
+                }
+            }
             val target = when (backend) {
                 Backend.AVF -> {
                     val host = access.service()

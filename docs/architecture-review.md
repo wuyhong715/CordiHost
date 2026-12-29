@@ -13,7 +13,7 @@
 - HostLog 使用有界队列和后台 writer，主线程不再同步打开和写入 JSONL。生命周期和错误事件在队列满时优先保留。
 - Session 输出使用 64 KiB 缓冲，对键盘、控制包和小消息立即 flush，大块数据按批次 flush。
 - 删除 QEMU TCG 启动路径和相关 APK 动态库，避免软件模拟长期占用的 CPU、内存和存储开销。
-- PRoot rootfs 只在版本哈希变化或 marker 缺失时解压，临时目录提交采用原子重命名。
+- AVF 和 PRoot 运行时从独立 Release 资产按需下载并校验。PRoot rootfs 只在版本哈希变化或 marker 缺失时解压，临时目录提交采用原子重命名。
 - PRoot bridge 不启用 TUN、virtio display 或 file port。桌面、文件和 Agent 共用一条 stdio 控制流。
 - DesktopLink 去除软件模拟专用轮询分支，AVF 与 PRoot 使用统一的损坏帧恢复和刷新节奏。
 
@@ -21,12 +21,12 @@
 
 - 在真机记录 HostLog 队列丢弃数、MCP 请求延迟、PRoot rootfs 解压耗时和 Linux PTY 输入延迟。
 - 对 JPEG/PATCH 解码、DesktopFrame 合并和 Compose 状态更新做基准，确保高频桌面流不会重新引入主线程阻塞。
-- 若 rootfs 体积成为主要启动瓶颈，可在保持完整桌面包的前提下拆分可选桌面组件。当前优先保证 PRoot 与 AVF 使用相同的 Debian 用户空间。
+- AVF 和 PRoot 已拆成独立下载包，选择 PRoot 时不会下载 AVF 稀疏系统盘。后续可继续拆分可选桌面组件。
 
 ## 验证结果
 
 - `:app:testDebugUnitTest` 通过。
 - Guest 和脚本 Python 文件通过 `py_compile`。
 - `scripts/device-test.sh` 通过 `bash -n`。
-- `scripts/check-apk.py` 的 native ELF、PRoot 依赖和 `proot-rootfs.chz` 检查已更新。
+- `scripts/check-apk.py` 的 native ELF、PRoot 依赖和 APK 外置运行时检查已更新。
 - `DirectPreview` 的回环双向 socket relay、MCP token 隔离与轮换有单元测试覆盖。

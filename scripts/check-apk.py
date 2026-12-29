@@ -70,11 +70,11 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
             if path.startswith(f'lib/{abi}/') and path.endswith('.so'):
                 check_elf(apk.read(path), path, machine)
         check_private_elf(lambda name: apk.read(f'lib/{abi}/{name}'), 'libcordiproot.so')
-    for name in ['manifest.json', 'root.img.chz', 'kernel.chz', 'initrd.chz', 'proot-rootfs.chz']:
-        path = 'assets/guest/' + name
-        with apk.open(path) as embedded, Path('dist', path).open('rb') as original:
-            assert hashlib.file_digest(embedded, 'sha256').digest() == hashlib.file_digest(original, 'sha256').digest()
-        if name.endswith('.chz'):
-            assert apk.getinfo(path).compress_type == zipfile.ZIP_STORED
-            assert apk.open(path).read(2) == b'\x1f\x8b'
-    print('APK contains intact guest assets, the offline console and 16 KiB compatible native tools')
+    manifest = 'assets/guest/manifest.json'
+    with apk.open(manifest) as embedded, Path('dist', manifest).open('rb') as original:
+        assert hashlib.file_digest(embedded, 'sha256').digest() == hashlib.file_digest(original, 'sha256').digest()
+    # Debian images are released as separately verified, on-demand assets.
+    # Keeping them out of the installable APK avoids OEM package-manager size
+    # limits and lets PRoot download only its own rootfs.
+    assert not any(name.startswith('assets/guest/') and name.endswith('.chz') for name in names)
+    print('APK contains the guest manifest, the offline console and 16 KiB compatible native tools')

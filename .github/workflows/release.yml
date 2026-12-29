@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing semver tag to package, for example v0.7.1"
+        description: "Existing semver tag to package, for example v0.7.2"
         required: true
         type: string
 
@@ -54,6 +54,13 @@ jobs:
       - name: Compress tested assets
         if: steps.guest.outputs.cache-hit != 'true'
         run: python3 guest/bundle.py dist
+      - name: Package Debian guest runtime outside the APK
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            tag="${{ inputs.tag }}"
+          fi
+          python3 scripts/package-guest-assets.py dist "$tag"
       - uses: actions/upload-artifact@v7
         with:
           name: debian-arm64-release
@@ -61,6 +68,13 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
+      - uses: actions/upload-artifact@v7
+        with:
+          name: debian-arm64-guest-pack
+          path: dist/guest-pack/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
 
   package:
     name: Android · signed release APK
@@ -81,6 +95,13 @@ jobs:
         with:
           name: debian-arm64-release
           path: dist/assets/guest/
+      - uses: actions/download-artifact@v8
+        with:
+          name: debian-arm64-guest-pack
+          path: dist/guest-pack/
+      - name: Keep only the manifest in the APK
+        run: |
+          find dist/assets/guest -type f ! -name manifest.json -delete
       - uses: actions/cache@v5
         with:
           key: cordi-bionic-v1-${{ hashFiles('scripts/termux-assets.json') }}
@@ -116,7 +137,7 @@ jobs:
             tag="${{ inputs.tag }}"
           fi
           [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || {
-            echo "Expected a semver tag such as v0.7.1, got $tag" >&2
+            echo "Expected a semver tag such as v0.7.2, got $tag" >&2
             exit 1
           }
           version="${tag#v}"
@@ -134,11 +155,21 @@ jobs:
           (cd dist/apks && sha256sum "CordiHost-${version}.apk" > "CordiHost-${version}.apk.sha256")
           apksigner_path="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           test -x "$apksigner_path"
-          "$apksigner_path" verify --verbose "dist/apks/CordiHost-${version}.apk"
+          "$apksigner_path" verify --verbose --print-certs "dist/apks/CordiHost-${version}.apk" | tee "$RUNNER_TEMP/apksigner.txt"
+          grep -q 'Verified using v1 scheme (JAR signing): true' "$RUNNER_TEMP/apksigner.txt"
+          grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/apksigner.txt"
+          grep -q 'Verified using v3 scheme (APK Signature Scheme v3): true' "$RUNNER_TEMP/apksigner.txt"
       - uses: actions/upload-artifact@v7
         with:
           name: CordiHost-release
           path: dist/apks/CordiHost-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          name: CordiHost-guest
+          path: dist/guest-pack/CordiHost-*-guest-*.zip*
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -152,6 +183,10 @@ jobs:
         with:
           name: CordiHost-release
           path: dist/apks/
+      - uses: actions/download-artifact@v8
+        with:
+          name: CordiHost-guest
+          path: dist/guest-pack/
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -161,9 +196,9 @@ jobs:
             tag="${{ inputs.tag }}"
           fi
           if gh release view --repo "${GITHUB_REPOSITORY}" "$tag" >/dev/null 2>&1; then
-            gh release upload --repo "${GITHUB_REPOSITORY}" "$tag" dist/apks/* --clobber
+            gh release upload --repo "${GITHUB_REPOSITORY}" "$tag" dist/apks/* dist/guest-pack/* --clobber
           else
-            gh release create --repo "${GITHUB_REPOSITORY}" "$tag" dist/apks/* \
+            gh release create --repo "${GITHUB_REPOSITORY}" "$tag" dist/apks/* dist/guest-pack/* \
               --title "CordiHost $tag" \
               --generate-notes
           fi

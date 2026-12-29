@@ -4,7 +4,7 @@
 
 CordiHost 把一台 Debian 13 电脑装进 Android。手机竖着用手指操作，横过来接键盘和鼠标，打开的文件、窗口和终端都留在同一次会话中。可在虚拟机里安装 Linux 软件、写代码、运行本地服务，也可以把 Codex、Claude Code 等 Agent 作为普通 Linux 程序使用。宿主独立开发，不绑定模型或 Agent。
 
-**0.7.1** 支持 PRoot Debian、protected AVF 实验路径、统一 URL 的双 MCP、限时锁屏运行、Android 端 OpenGL ES 桌面合成和 AVF gfxstream 实验路径。工作区的闪电按钮可以给本次会话设置唤醒时长。桌面设置可切换「GPU 优先」和「兼容模式」，查看渲染器、纹理上传量和提交耗时。[如何读数和复测](docs/performance.md)
+**0.7.2** 修复部分 vivo 安装器无法识别签名的问题，并把 AVF 与 PRoot Debian 运行时移出 APK，改为首次按需下载和 SHA-256 校验。继续支持 PRoot Debian、protected AVF 实验路径、统一 URL 的双 MCP、限时锁屏运行、Android 端 OpenGL ES 桌面合成和 AVF gfxstream 实验路径。[如何读数和复测](docs/performance.md)
 
 首次公开发布请参阅[发布指南](docs/releasing.md)。
 
@@ -16,9 +16,9 @@ CordiHost 把一台 Debian 13 电脑装进 Android。手机竖着用手指操作
 
 ## 第一次使用
 
-1. 选择一次成功的 [GitHub Actions 构建](https://github.com/wuyhong715/CordiHost/actions/workflows/host.yml)，在 Artifacts 下载 `CordiHost-debug`。解压后安装 `CordiHost.apk`。目前提供调试签名测试包。**各次构建的签名可能不同，换包前请先从旧应用导出重要文件。**
+1. 选择一次成功的 [GitHub Actions 构建](https://github.com/wuyhong715/CordiHost/actions/workflows/host.yml)，在 Artifacts 下载 `CordiHost-debug`。解压后安装 `CordiHost.apk`。正式 Release APK 只包含应用和 manifest，AVF/PRoot 运行时会按选择单独下载，因此安装包保持在几十 MB。当前提供的调试包签名可能不同，换包前请先从旧应用导出重要文件。
 2. 如果手机支持自定义 AVF，先启动 [Shizuku](https://shizuku.rikka.app/zh-hans/guide/setup/)。CordiHost 首次在前台连接到运行中的 Shizuku 时会申请一次授权。拒绝后可手动重试，禁止再次询问时可在 Shizuku 的应用管理里恢复。
-3. 默认「自动」优先用 AVF。AVF 不可用时可在首页选择「PRoot Debian」获得完整 Linux 用户空间，也可以继续使用「本机终端」。PRoot 无需 Shizuku，但首次启动会把 Debian rootfs 解压到应用私有空间。
+3. 默认「自动」优先用 AVF。AVF 不可用时可在首页选择「PRoot Debian」获得完整 Linux 用户空间，也可以继续使用「本机终端」。PRoot 无需 Shizuku，但首次启动会从 GitHub Release 下载并校验对应的 Debian rootfs，再解压到应用私有空间。
 4. 选定 Debian 后，点「启动桌面」、任一应用图标或「启动到终端」。AVF 第一次要部署和校验系统盘，PRoot 第一次要解压 rootfs，之后直接启动。在性能较低的设备上，先出现壁纸，再陆续出现任务栏、终端和应用窗口。看到「正在打开」时请稍等，轻点提示可以隐藏它。终端顶栏的显示器可返回桌面。
 5. 按返回键从桌面回到终端，再回到工作区。这样切换不会关闭程序。要结束会话，请先保存文档，点停止按钮并等待 Debian 关机。超过 10 秒才提供强制停止，强制中断可能损坏磁盘。
 
@@ -123,7 +123,7 @@ tree -L 1 ~
 停止会话后，从工作区右上角进入「环境设置」。以下配置只影响 Debian，原生终端直接使用 Android 的网络和资源。
 
 - 内存提供 1 至 32 GiB 档位，默认 1.5 GiB，界面按手机物理内存筛选。AVF 的 CPU 默认匹配宿主，也可选单核。如果已授权的系统 `vm` 工具能解析并校验 `cpu_count=N`，设置中还可按宿主处理器数量指定核数。在来宾中用 `nproc` 和 `free -h` 检查实际资源。AVF 和厂商策略决定实际可用资源，请为 Android 和其他应用保留足够内存。
-- 首次从 APK 解压初始容量为 4 GiB 的稀疏系统盘，默认扩到 16 GiB。AVF 系统盘可选容量从 4 GiB 到 1 TiB。PRoot 使用独立的应用私有 rootfs，不提供虚拟磁盘容量设置。新版来宾在启动时扩展 ext4，已有磁盘只能增大。文件系统元数据也占空间，虚拟容量不代表手机剩余空间。用 `df -Th /` 检查来宾，用 `cordi status` 查看手机余量。
+- 首次从 GitHub Release 下载并校验 AVF 运行时，再解压初始容量为 4 GiB 的稀疏系统盘，默认扩到 16 GiB。AVF 系统盘可选容量从 4 GiB 到 1 TiB。PRoot 使用独立的应用私有 rootfs，不提供虚拟磁盘容量设置。新版来宾在启动时扩展 ext4，已有磁盘只能增大。文件系统元数据也占空间，虚拟容量不代表手机剩余空间。用 `df -Th /` 检查来宾，用 `cordi status` 查看手机余量。
 - **公网**是新安装的默认值。来宾的 `cordi0` 是虚拟机内部的 TUN，TCP、UDP 经控制台转给手机应用进程，默认 DNS 请求交给 Android 系统解析器。普通客户端可直接联网。手机端不解密 TLS。默认不转发到手机内网、环回和链路本地地址，不提供完整 ICMP 或公网入站。网络延迟和吞吐受手机网络、控制台和用户态转发限制。
 - 默认虚拟 DNS 地址为 `198.18.0.2`，来宾可通过 UDP 或 TCP 查询。Android 仍按当前系统策略解析域名。在环境设置或 `cordi status` 的 `publicTraffic` 中可以查看当前会话的公网收发量和系统 DNS 查询次数。收发量按转发的 TCP、UDP 数据统计，不包括手机预览、系统解析器流量和 IP 协议开销，实际计费以运营商为准。
 - **仅 HTTPS** 提供 `127.0.0.1:3128` 上的 CONNECT 代理，仅允许公网域名的 TCP 443。APT 已预配置，其他程序需支持 `HTTPS_PROXY`。**离线**关闭来宾外网。升级时沿用之前的网络选择，三种模式均可手动映射来宾本地服务。
@@ -265,7 +265,7 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | cordi mcp
 
 - 系统 Shell 必须能使用 `MANAGE_VIRTUAL_MACHINE` 和 `USE_CUSTOM_VIRTUAL_MACHINE`。仅有 AVF 特性、系统 Linux 终端或 `/dev/kvm` 都不足以判定能启动。默认 AVF 使用非保护虚拟机。设备只提供 protected VM 时，可在「环境设置 → 自托管 AVF → AVF 模式」中选择「受保护 AVF（实验）」。设备提供的 protected 通道已经过 Microdroid 验证，CordiHost 自定义 Guest 仍需以启动日志确认内核和厂商策略是否接受。
 - 首版选用现成 Shizuku，宿主不保存 ADB 配对密钥。无线调试模式在设备重启后一般需要重新启动 Shizuku。若已启动的 Shizuku 使用 Root 身份，宿主还会要求单独确认。普通应用进程和本机 PTY 保持应用 UID。AVF 控制进程只在检测、磁盘管理或运行虚拟机时绑定，可以在 Shizuku 的应用管理中撤销授权。
-- AIDL 只接受固定的探测、启动、停止、磁盘查询与删除操作。配置文件和可执行路径由服务生成。只读取 APK 内的已校验镜像。终端输入发往来宾串口或本机 PTY，不能用来操作 Shizuku Shell。来宾用户为 `cordi`，允许在虚拟机内使用 `sudo`。
+- AIDL 只接受固定的探测、启动、停止、磁盘查询与删除操作。配置文件和可执行路径由服务生成。运行时从对应 GitHub Release 资产下载并通过 SHA-256 校验后才使用。终端输入发往来宾串口或本机 PTY，不能用来操作 Shizuku Shell。来宾用户为 `cordi`，允许在虚拟机内使用 `sudo`。
 - AVF 默认使用非保护虚拟机。磁盘位于 `/data/local/tmp/cordihost-<应用UID>-<随机实例ID>/`，目录权限为 0700。有同等调试权限的工具仍可访问，系统清理临时目录也可能删除它。受保护模式使用同一工作区目录，但 protected VM 的实例密钥与非保护实例不同，切换模式时可能需要重新校验或重新创建虚拟机。重要资料应另行备份。卸载应用不会自动删除此目录，卸载或更换签名前请先在设置中清理。不同 CI 调试签名可能无法覆盖安装。
 - PRoot Debian 以应用 UID 运行完整 Debian 用户空间，标准输入输出直接连接控制台桥接。root 身份仅在 PRoot 用户空间内有效，不能访问 Android host 权限。网络直接继承应用网络，停止会话会关闭所有进程。升级时会自动删除旧版本的软件模拟磁盘。
 - 本机兼容环境直接运行 APK 随附的原生工具，不依赖 PRoot。Git 提供内置命令和 HTTPS 传输，未附带 SSH、Perl 与外部 Git 脚本。它没有 Debian 的 glibc 和 apt，也不兼容整个 Termux 软件仓库。只运行可信命令，程序可使用手机网络并读写本应用自己的数据。设置里的网络选项只影响 Debian。

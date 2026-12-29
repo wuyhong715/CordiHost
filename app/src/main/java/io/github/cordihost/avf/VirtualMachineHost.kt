@@ -340,7 +340,7 @@ class VirtualMachineHost @Keep constructor(private val context: Context) : IVirt
                     }
                     prepared = config
                     val root = checkNotNull(config.parentFile)
-                    val image = context.assets.open("guest/manifest.json").bufferedReader().use {
+                    val image = GuestAssetStore(context).open("manifest.json").bufferedReader().use {
                         GuestImage.parse(it.readText())
                     }
                     writer.write("CH1 BOOT ${Base64.getEncoder().encodeToString("CordiHost gfxstream".toByteArray())}\n".toByteArray())

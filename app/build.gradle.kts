@@ -6,8 +6,8 @@ plugins {
 android {
     namespace = "io.github.cordihost"
     compileSdk = 36
-    val cordiVersionCode = providers.gradleProperty("cordiVersionCode").orElse("7").get().toInt()
-    val cordiVersionName = providers.gradleProperty("cordiVersionName").orElse("0.7.1").get()
+    val cordiVersionCode = providers.gradleProperty("cordiVersionCode").orElse("8").get().toInt()
+    val cordiVersionName = providers.gradleProperty("cordiVersionName").orElse("0.7.2").get()
     val releaseStoreFile = providers.environmentVariable("CORDIHOST_RELEASE_KEYSTORE")
     val releaseStorePassword = providers.environmentVariable("CORDIHOST_RELEASE_STORE_PASSWORD")
     val releaseKeyAlias = providers.environmentVariable("CORDIHOST_RELEASE_KEY_ALIAS")
@@ -36,6 +36,12 @@ android {
                 storePassword = releaseStorePassword.get()
                 keyAlias = releaseKeyAlias.get()
                 keyPassword = releaseKeyPassword.get()
+                // Keep the APK readable by OEM installers that still inspect
+                // the legacy JAR certificate, while retaining modern APK
+                // Signature Scheme v2 and v3 coverage.
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -52,6 +58,7 @@ android {
 
     buildFeatures {
         aidl = true
+        buildConfig = true
         compose = true
     }
     sourceSets.named("main") {

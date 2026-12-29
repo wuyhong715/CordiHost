@@ -1,5 +1,6 @@
 package io.github.cordihost.agent
 
+import io.github.cordihost.BuildConfig
 import io.github.cordihost.host.HostState
 import io.github.cordihost.terminal.TerminalHistory
 import org.json.JSONArray
@@ -35,7 +36,7 @@ internal class LinuxMcpProtocol(
         val result = try { when (method) {
             "initialize" -> JSONObject().put("protocolVersion", request.optJSONObject("params")?.optString("protocolVersion") ?: "2025-11-25")
                 .put("capabilities", JSONObject().put("tools", JSONObject().put("listChanged", false)))
-                .put("serverInfo", JSONObject().put("name", "cordihost-linux").put("version", "0.7.1"))
+                .put("serverInfo", JSONObject().put("name", "cordihost-linux").put("version", BuildConfig.VERSION_NAME))
             "ping" -> JSONObject()
             "tools/list" -> JSONObject().put("tools", JSONArray().apply {
                 put(tool("linux_status", "查看当前 Linux 会话状态", emptyList()))

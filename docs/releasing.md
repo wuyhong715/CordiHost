@@ -52,6 +52,6 @@ sha256sum -c CordiHost-0.7.0.apk.sha256
 
 ## 后续版本
 
-每次发布都要先递增 `versionName` 所对应的 tag，例如 `v0.7.1` 或 `v0.8.0`，再推送 tag。工作流会把 `major.minor.patch` 映射为单调递增的 Android `versionCode`。不要删除或替换发布签名 Secrets。
+每次发布都要先递增 `versionName` 所对应的 tag，例如 `v0.7.2` 或 `v0.8.0`，再推送 tag。工作流会把 `major.minor.patch` 映射为单调递增的 Android `versionCode`。不要删除或替换发布签名 Secrets。
 
 如果只是想重新打包已有 tag，可在 Actions 手动运行 `CordiHost release`，填写该 tag。它要求对应 tag 已存在，并会拒绝非 semver tag。
